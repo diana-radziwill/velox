@@ -47,9 +47,18 @@ impl VmLifecycle {
         let allowed = matches!(
             (self.state, next),
             (VmState::Stopped, VmState::Starting)
-                | (VmState::Starting, VmState::Running | VmState::Failed | VmState::Stopping)
-                | (VmState::Running, VmState::Paused | VmState::Stopping | VmState::Failed)
-                | (VmState::Paused, VmState::Running | VmState::Stopping | VmState::Failed)
+                | (
+                    VmState::Starting,
+                    VmState::Running | VmState::Failed | VmState::Stopping
+                )
+                | (
+                    VmState::Running,
+                    VmState::Paused | VmState::Stopping | VmState::Failed
+                )
+                | (
+                    VmState::Paused,
+                    VmState::Running | VmState::Stopping | VmState::Failed
+                )
                 | (VmState::Stopping, VmState::Stopped | VmState::Failed)
                 | (VmState::Failed, VmState::Stopped | VmState::Starting)
         );
