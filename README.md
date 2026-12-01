@@ -31,7 +31,7 @@ cargo run -p velox-cli -- qemu-smoke qemu-system-x86_64
 - `velox-cli`: демонстрационные команды и QMP status.
 - Планируемые компоненты: полный QEMU process supervisor, Unix socket, отдельный daemon, GPUI, viewer, guest tools.
 
-Новые команды: `windows-boot <qemu> <disk> <iso> <code> <vars> [tpm-socket]` и `windows-secure-plan <disk> <iso> <code> <vars> <tpm-socket>`. Первая запускает экспериментальный QEMU с графическим окном; вторая только печатает параметры. Для Windows 11 нужны корректные внешние swtpm и OVMF с ключами. Не используйте экспериментальный режим для важных данных.
+Новые команды: `windows-boot <qemu> <disk> <iso> <code> <vars> [tpm-socket] [--tcg]` и `windows-secure-plan <disk> <iso> <code> <vars> <tpm-socket>`. Первая запускает экспериментальный QEMU с графическим окном. На Windows можно добавить `--tcg`, если WHPX недоступен; TCG намного медленнее аппаратного ускорения.  вторая только печатает параметры. Для Windows 11 нужны корректные внешние swtpm и OVMF с ключами. Не используйте экспериментальный режим для важных данных.
 
 Подробнее о дисках и UEFI: [подготовка Windows-профиля](docs/development/windows-profile.md).
 

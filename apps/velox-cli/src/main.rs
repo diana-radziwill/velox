@@ -36,7 +36,7 @@ fn print_help() {
     println!("  uefi-vars-init <template> <vars>   Копирование NVRAM без перезаписи");
     println!("  windows-plan <disk> <iso> <code> <vars>  План установки Windows");
     println!("  windows-secure-plan <disk> <iso> <code> <vars> <tpm-socket>");
-    println!("  windows-boot <qemu> <disk> <iso> <code> <vars> [tpm-socket]");
+    println!("  windows-boot <qemu> <disk> <iso> <code> <vars> [tpm-socket] [--tcg]");
 }
 
 /// Демонстрирует реестр и допустимые переходы состояний.
@@ -142,7 +142,7 @@ fn run_uefi_vars_init(mut args: impl Iterator<Item = String>) -> Result<(), Stri
 /// Ничего не запускает, не меняет диски и не сохраняет конфигурации.
 fn run_windows_plan(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let media = read_windows_media(&mut args)?;
-    let command = prepare_windows_plan(&media, None)?;
+    let command = prepare_windows_plan(&media, None, default_accelerator())?;
     println!("Исполняемый файл: {:?}", command.executable);
     for argument in command.args {
         println!("  {argument:?}");
@@ -150,6 +150,48 @@ fn run_windows_plan(mut args: impl Iterator<Item = String>) -> Result<(), String
     println!("Профиль SATA/UEFI не включает TPM 2.0 и Secure Boot.");
     println!("Команда не выполнялась; официальная установка Windows 11 пока не поддерживается.");
     Ok(())
+}
+
+/// Возвращает основной ускоритель текущего хоста, не проверяя его наличие.
+fn default_accelerator() -> Accelerator {
+    if cfg!(windows) {
+        Accelerator::Whpx
+    } else {
+        Accelerator::Kvm
+    }
+}
+
+/// Обрабатывает необязательный путь TPM и переключатель программной эмуляции.
+///
+/// Флаг --tcg может быть указан последним, при этом профиль TPM остаётся
+/// отдельным необязательным аргументом.
+fn parse_boot_options(
+    args: impl Iterator<Item = String>,
+) -> Result<(Option<PathBuf>, Accelerator), String> {
+    let mut tpm = None;
+    let mut tcg = false;
+    for argument in args {
+        if argument == "--tcg" {
+            if tcg {
+                return Err("флаг --tcg указан повторно".into());
+            }
+            tcg = true;
+        } else if argument.starts_with("--") {
+            return Err(format!("неизвестный параметр: {argument}"));
+        } else if tpm.is_some() {
+            return Err("указано более одного пути TPM".into());
+        } else {
+            tpm = Some(PathBuf::from(argument));
+        }
+    }
+    Ok((
+        tpm,
+        if tcg {
+            Accelerator::Tcg
+        } else {
+            default_accelerator()
+        },
+    ))
 }
 
 /// Подготавливает носители Windows из четырёх следующих аргументов.
@@ -169,12 +211,8 @@ fn read_windows_media(args: &mut impl Iterator<Item = String>) -> Result<Windows
 fn prepare_windows_plan(
     media: &WindowsMedia,
     tpm_socket: Option<PathBuf>,
+    accelerator: Accelerator,
 ) -> Result<velox_qemu::QemuCommand, String> {
-    let accelerator = if cfg!(windows) {
-        Accelerator::Whpx
-    } else {
-        Accelerator::Kvm
-    };
     let mut command = build_windows_command(&demo_config(), media, accelerator)
         .map_err(|error| error.to_string())?;
     if let Some(socket) = tpm_socket {
@@ -194,7 +232,7 @@ fn prepare_windows_plan(
 fn run_windows_secure_plan(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let media = read_windows_media(&mut args)?;
     let socket = args.next().ok_or("не указан путь к сокету swtpm")?;
-    let command = prepare_windows_plan(&media, Some(socket.into()))?;
+    let command = prepare_windows_plan(&media, Some(socket.into()), default_accelerator())?;
     println!("Исполняемый файл: {:?}", command.executable);
     for argument in command.args {
         println!("  {argument:?}");
@@ -211,13 +249,14 @@ fn run_windows_secure_plan(mut args: impl Iterator<Item = String>) -> Result<(),
 fn run_windows_boot(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let executable = args.next().ok_or("не указан путь к qemu-system-x86_64")?;
     let media = read_windows_media(&mut args)?;
-    let tpm = args.next().map(PathBuf::from);
+    let (tpm, accelerator) = parse_boot_options(args)?;
+    println!("Ускоритель QEMU: {}", accelerator.as_str());
     if tpm.is_none() {
         println!("Внимание: TPM и Secure Boot отключены. Windows 11 может отказать в установке.");
     } else {
         println!("Проверка запуска swtpm и регистрации ключей OVMF ещё не автоматизирована.");
     }
-    let command = prepare_windows_plan(&media, tpm)?;
+    let command = prepare_windows_plan(&media, tpm, accelerator)?;
     let mut process =
         QemuProcess::start_command(Path::new(&executable), &command, Duration::from_secs(15))
             .map_err(|error| error.to_string())?;
@@ -265,5 +304,31 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod boot_options_tests {
+    use super::*;
+
+    #[test]
+    fn tcg_without_tpm() {
+        let (tpm, accelerator) = parse_boot_options(["--tcg".to_owned()].into_iter()).unwrap();
+        assert!(tpm.is_none());
+        assert_eq!(accelerator, Accelerator::Tcg);
+    }
+
+    #[test]
+    fn rejects_unknown_flag() {
+        assert!(parse_boot_options(["--unknown".to_owned()].into_iter()).is_err());
+    }
+
+    #[test]
+    fn retains_tpm_path_with_tcg() {
+        let (tpm, accelerator) =
+            parse_boot_options(["/tmp/tpm.sock".to_owned(), "--tcg".to_owned()].into_iter())
+                .unwrap();
+        assert_eq!(tpm, Some(PathBuf::from("/tmp/tpm.sock")));
+        assert_eq!(accelerator, Accelerator::Tcg);
     }
 }
