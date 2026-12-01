@@ -61,3 +61,19 @@ cargo run -p velox-cli -- windows-secure-plan system.qcow2 windows.iso OVMF_CODE
 ## Циклическая перезагрузка после запуска BOOTX64.EFI
 
 При некоторых версиях Windows 11 (24H2+) стандартный CPU QEMU может не предоставлять SSE4.2/POPCNT. Генератор профиля явно задаёт `-cpu max` для TCG/WHPX и `-cpu host` для KVM. Если загрузчик Windows снова показывает `Press any key to boot from CD or DVD`, попробуйте обновить Velox и повторить запуск через `--tcg`. При сохранении проблемы проверить ISO и конфигурацию CPU, не пересоздавая виртуальный диск.
+
+## Настройка RAM
+
+Velox теперь выделяет тестовой ВМ 6144 МиБ по умолчанию. Для более экономичного теста, после завершения работы гостевой ОС, добавь к `windows-boot` флаг `--memory-mib 4096` (4 ГиБ — официальный минимум для Windows 11). Например:
+
+```powershell
+cargo run -p velox-cli -- windows-boot \`
+  "C:\\Program Files\\qemu\\qemu-system-x86_64.exe" \`
+  "D:\\VMs\\Windows\\system.qcow2" \`
+  "D:\\ISO\\Windows11.iso" \`
+  "C:\\Program Files\\qemu\\share\\edk2-x86_64-code.fd" \`
+  "D:\\VMs\\Windows\\OVMF_VARS.fd" \`
+  --tcg --memory-mib 4096
+```
+
+Допустимы значения от 4096 до 65536 МиБ. Параметр управляет гостевой RAM; фактическая память процесса QEMU выше. Не изменяй конфигурацию в середине установки: сначала штатно заверши работу ВМ, затем перезапусти с новым значением.

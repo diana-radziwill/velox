@@ -36,7 +36,7 @@ fn print_help() {
     println!("  uefi-vars-init <template> <vars>   Копирование NVRAM без перезаписи");
     println!("  windows-plan <disk> <iso> <code> <vars>  План установки Windows");
     println!("  windows-secure-plan <disk> <iso> <code> <vars> <tpm-socket>");
-    println!("  windows-boot <qemu> <disk> <iso> <code> <vars> [tpm-socket] [--tcg]");
+    println!("  windows-boot <qemu> <disk> <iso> <code> <vars> [tpm-socket] [--tcg] [--memory-mib N]");
 }
 
 /// Демонстрирует реестр и допустимые переходы состояний.
@@ -142,7 +142,7 @@ fn run_uefi_vars_init(mut args: impl Iterator<Item = String>) -> Result<(), Stri
 /// Ничего не запускает, не меняет диски и не сохраняет конфигурации.
 fn run_windows_plan(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let media = read_windows_media(&mut args)?;
-    let command = prepare_windows_plan(&media, None, default_accelerator())?;
+    let command = prepare_windows_plan(&media, None, default_accelerator(), DEFAULT_WINDOWS_MEMORY_MIB)?;
     println!("Исполняемый файл: {:?}", command.executable);
     for argument in command.args {
         println!("  {argument:?}");
@@ -161,37 +161,66 @@ fn default_accelerator() -> Accelerator {
     }
 }
 
-/// Обрабатывает необязательный путь TPM и переключатель программной эмуляции.
+/// Стандартная память для экспериментального профиля Windows: 6 ГиБ.
+const DEFAULT_WINDOWS_MEMORY_MIB: u64 = 6144;
+
+/// Проверенные параметры экспериментального запуска Windows.
+#[derive(Debug, PartialEq, Eq)]
+struct BootOptions {
+    tpm: Option<PathBuf>,
+    accelerator: Accelerator,
+    memory_mib: u64,
+}
+
+/// Разбирает флаги ускорения и RAM с проверкой диапазона.
 ///
-/// Флаг --tcg может быть указан последним, при этом профиль TPM остаётся
-/// отдельным необязательным аргументом.
-fn parse_boot_options(
-    args: impl Iterator<Item = String>,
-) -> Result<(Option<PathBuf>, Accelerator), String> {
+/// # Ошибки
+/// Возвращает ошибку при повторных, неизвестных или недопустимых параметрах.
+fn parse_boot_options(args: impl Iterator<Item = String>) -> Result<BootOptions, String> {
     let mut tpm = None;
     let mut tcg = false;
-    for argument in args {
-        if argument == "--tcg" {
-            if tcg {
-                return Err("флаг --tcg указан повторно".into());
+    let mut memory_mib = DEFAULT_WINDOWS_MEMORY_MIB;
+    let mut memory_given = false;
+    let mut args = args;
+    while let Some(argument) = args.next() {
+        match argument.as_str() {
+            "--tcg" => {
+                if tcg {
+                    return Err("флаг --tcg указан повторно".into());
+                }
+                tcg = true;
             }
-            tcg = true;
-        } else if argument.starts_with("--") {
-            return Err(format!("неизвестный параметр: {argument}"));
-        } else if tpm.is_some() {
-            return Err("указано более одного пути TPM".into());
-        } else {
-            tpm = Some(PathBuf::from(argument));
+            "--memory-mib" => {
+                if memory_given {
+                    return Err("параметр --memory-mib указан повторно".into());
+                }
+                let value = args
+                    .next()
+                    .ok_or("после --memory-mib требуется число в МиБ")?;
+                memory_mib = value
+                    .parse::<u64>()
+                    .map_err(|_| "неверный объём RAM: ожидается число в МиБ")?;
+                if !(4096..=65536).contains(&memory_mib) {
+                    return Err("для тестовой Windows 11 доступно от 4096 до 65536 МиБ".into());
+                }
+                memory_given = true;
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("неизвестный параметр: {other}"));
+            }
+            _ if tpm.is_some() => return Err("указано более одного пути TPM".into()),
+            _ => tpm = Some(PathBuf::from(argument)),
         }
     }
-    Ok((
+    Ok(BootOptions {
         tpm,
-        if tcg {
+        accelerator: if tcg {
             Accelerator::Tcg
         } else {
             default_accelerator()
         },
-    ))
+        memory_mib,
+    })
 }
 
 /// Подготавливает носители Windows из четырёх следующих аргументов.
@@ -212,8 +241,11 @@ fn prepare_windows_plan(
     media: &WindowsMedia,
     tpm_socket: Option<PathBuf>,
     accelerator: Accelerator,
+    memory_mib: u64,
 ) -> Result<velox_qemu::QemuCommand, String> {
-    let mut command = build_windows_command(&demo_config(), media, accelerator)
+    let mut config = demo_config();
+    config.memory_mib = memory_mib;
+    let mut command = build_windows_command(&config, media, accelerator)
         .map_err(|error| error.to_string())?;
     if let Some(socket) = tpm_socket {
         apply_windows_security(
@@ -232,7 +264,12 @@ fn prepare_windows_plan(
 fn run_windows_secure_plan(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let media = read_windows_media(&mut args)?;
     let socket = args.next().ok_or("не указан путь к сокету swtpm")?;
-    let command = prepare_windows_plan(&media, Some(socket.into()), default_accelerator())?;
+    let command = prepare_windows_plan(
+        &media,
+        Some(socket.into()),
+        default_accelerator(),
+        DEFAULT_WINDOWS_MEMORY_MIB,
+    )?;
     println!("Исполняемый файл: {:?}", command.executable);
     for argument in command.args {
         println!("  {argument:?}");
@@ -249,14 +286,20 @@ fn run_windows_secure_plan(mut args: impl Iterator<Item = String>) -> Result<(),
 fn run_windows_boot(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let executable = args.next().ok_or("не указан путь к qemu-system-x86_64")?;
     let media = read_windows_media(&mut args)?;
-    let (tpm, accelerator) = parse_boot_options(args)?;
-    println!("Ускоритель QEMU: {}", accelerator.as_str());
-    if tpm.is_none() {
+    let options = parse_boot_options(args)?;
+    println!("Ускоритель QEMU: {}", options.accelerator.as_str());
+    println!("Выделено RAM: {} МиБ", options.memory_mib);
+    if options.tpm.is_none() {
         println!("Внимание: TPM и Secure Boot отключены. Windows 11 может отказать в установке.");
     } else {
         println!("Проверка запуска swtpm и регистрации ключей OVMF ещё не автоматизирована.");
     }
-    let command = prepare_windows_plan(&media, tpm, accelerator)?;
+    let command = prepare_windows_plan(
+        &media,
+        options.tpm,
+        options.accelerator,
+        options.memory_mib,
+    )?;
     let mut process =
         QemuProcess::start_command(Path::new(&executable), &command, Duration::from_secs(15))
             .map_err(|error| error.to_string())?;
@@ -312,10 +355,17 @@ mod boot_options_tests {
     use super::*;
 
     #[test]
+    fn defaults_to_six_gib() {
+        let options = parse_boot_options(std::iter::empty()).unwrap();
+        assert_eq!(options.memory_mib, 6144);
+        assert_eq!(options.accelerator, default_accelerator());
+    }
+
+    #[test]
     fn tcg_without_tpm() {
-        let (tpm, accelerator) = parse_boot_options(["--tcg".to_owned()].into_iter()).unwrap();
-        assert!(tpm.is_none());
-        assert_eq!(accelerator, Accelerator::Tcg);
+        let options = parse_boot_options(["--tcg".to_owned()].into_iter()).unwrap();
+        assert!(options.tpm.is_none());
+        assert_eq!(options.accelerator, Accelerator::Tcg);
     }
 
     #[test]
@@ -324,11 +374,53 @@ mod boot_options_tests {
     }
 
     #[test]
-    fn retains_tpm_path_with_tcg() {
-        let (tpm, accelerator) =
-            parse_boot_options(["/tmp/tpm.sock".to_owned(), "--tcg".to_owned()].into_iter())
-                .unwrap();
-        assert_eq!(tpm, Some(PathBuf::from("/tmp/tpm.sock")));
-        assert_eq!(accelerator, Accelerator::Tcg);
+    fn retains_tpm_path_with_custom_memory() {
+        let options = parse_boot_options(
+            [
+                "/tmp/tpm.sock".to_owned(),
+                "--tcg".to_owned(),
+                "--memory-mib".to_owned(),
+                "4096".to_owned(),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        assert_eq!(options.tpm, Some(PathBuf::from("/tmp/tpm.sock")));
+        assert_eq!(options.accelerator, Accelerator::Tcg);
+        assert_eq!(options.memory_mib, 4096);
+    }
+
+    #[test]
+    fn rejects_invalid_memory_values() {
+        for value in ["0", "1024", "4095", "65537", "invalid", "-1"] {
+            assert!(
+                parse_boot_options(["--memory-mib".to_owned(), value.to_owned()].into_iter())
+                    .is_err()
+            );
+        }
+        assert!(parse_boot_options(["--memory-mib".to_owned()].into_iter()).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_memory_flag() {
+        assert!(
+            parse_boot_options(
+                [
+                    "--memory-mib".to_owned(),
+                    "6144".to_owned(),
+                    "--memory-mib".to_owned(),
+                    "4096".to_owned(),
+                ]
+                .into_iter()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_tcg_flag() {
+        assert!(
+            parse_boot_options(["--tcg".to_owned(), "--tcg".to_owned()].into_iter()).is_err()
+        );
     }
 }

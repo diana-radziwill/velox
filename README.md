@@ -31,7 +31,7 @@ cargo run -p velox-cli -- qemu-smoke qemu-system-x86_64
 - `velox-cli`: демонстрационные команды и QMP status.
 - Планируемые компоненты: полный QEMU process supervisor, Unix socket, отдельный daemon, GPUI, viewer, guest tools.
 
-Новые команды: `windows-boot <qemu> <disk> <iso> <code> <vars> [tpm-socket] [--tcg]` и `windows-secure-plan <disk> <iso> <code> <vars> <tpm-socket>`. Первая запускает экспериментальный QEMU с графическим окном. На Windows можно добавить `--tcg`, если WHPX недоступен; TCG намного медленнее аппаратного ускорения.  вторая только печатает параметры. Для Windows 11 нужны корректные внешние swtpm и OVMF с ключами. Не используйте экспериментальный режим для важных данных.
+Новые команды: `windows-boot <qemu> <disk> <iso> <code> <vars> [tpm-socket] [--tcg] [--memory-mib N]` и `windows-secure-plan <disk> <iso> <code> <vars> <tpm-socket>`. Первая запускает экспериментальный QEMU с графическим окном. На Windows можно добавить `--tcg`, если WHPX недоступен; TCG намного медленнее аппаратного ускорения.  вторая только печатает параметры. Для Windows 11 нужны корректные внешние swtpm и OVMF с ключами. Не используйте экспериментальный режим для важных данных.
 
 Подробнее о дисках и UEFI: [подготовка Windows-профиля](docs/development/windows-profile.md).
 
@@ -42,3 +42,7 @@ cargo run -p velox-cli -- qemu-smoke qemu-system-x86_64
 ### Диагностика цикла загрузки Windows 11
 
 Для Windows 11 24H2 и более новых версий требуются современные инструкции CPU, включая SSE4.2 и POPCNT. Windows-профиль Velox теперь задаёт `-cpu max` с TCG/WHPX и `-cpu host` с KVM. Если после подтверждения `Press any key to boot from CD or DVD` ВМ перезапускается, сначала проверьте модель CPU и ISO. Это не гарантирует исправление всех вариантов загрузочных циклов.
+
+### Управление оперативной памятью
+
+Экспериментальный профиль Windows по умолчанию выделяет **6144 МиБ (6 ГиБ)** вместо прежних 8192 МиБ. Для ручной настройки укажи `--memory-mib 4096` или другой объём от 4096 до 65536 МиБ. Это объём RAM гостя, фактическое потребление процесса QEMU обычно будет выше из-за накладных расходов. После изменения параметра виртуальную машину необходимо перезапустить. Пример для Windows/TCG: `windows-boot ... --tcg --memory-mib 4096`.
