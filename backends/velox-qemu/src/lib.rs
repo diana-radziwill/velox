@@ -5,11 +5,13 @@
 mod disk;
 mod process;
 mod qmp;
+mod security;
 mod windows;
 
 pub use disk::{DiskError, create_qcow2};
 pub use process::{ProcessError, QemuProcess};
 pub use qmp::{QmpClient, QmpError};
+pub use security::{TpmEmulator, WindowsSecurity, apply_windows_security};
 pub use windows::{WindowsMedia, WindowsPlanError, build_windows_command, initialize_uefi_vars};
 
 use std::ffi::OsString;

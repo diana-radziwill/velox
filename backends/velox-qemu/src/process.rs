@@ -3,11 +3,11 @@
 //! Этот модуль пока не запускает Windows: он проверяет запуск, QMP и завершение.
 //! Временный QMP TCP-порт слушает только loopback и не предназначен для production.
 
-use crate::{QmpClient, QmpError};
+use crate::{QemuCommand, QmpClient, QmpError};
 use serde_json::Value;
 use std::fmt;
 use std::io;
-use std::net::{SocketAddr, TcpListener};
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -72,6 +72,57 @@ impl QemuProcess {
         executable: &Path,
         startup_timeout: Duration,
     ) -> Result<Self, ProcessError> {
+        Self::spawn_with_qmp(executable, &smoke_arguments(), startup_timeout)
+    }
+
+    /// Запускает QEMU по проверенному плану и подключается к локальному QMP.
+    ///
+    /// Не меняет переданный набор аргументов, кроме добавления собственного
+    /// loopback QMP. При закрытии CLI процесс будет остановлен.
+    ///
+    /// # Ошибки
+    /// Возвращает ошибку при сбое запуска или недоступности QMP.
+    pub fn start_command(
+        executable: &Path,
+        command: &QemuCommand,
+        startup_timeout: Duration,
+    ) -> Result<Self, ProcessError> {
+        Self::spawn_with_qmp(executable, &command.args, startup_timeout)
+    }
+
+    /// Запрашивает штатное выключение гостя через ACPI.
+    ///
+    /// # Ошибки
+    /// Возвращает ошибку при отклонении команды QMP.
+    pub fn request_guest_shutdown(&mut self) -> Result<(), ProcessError> {
+        self.qmp.execute("system_powerdown", None)?;
+        Ok(())
+    }
+
+    /// Ожидает окончания процесса; после тайм-аута аварийно завершает его.
+    ///
+    /// # Ошибки
+    /// Возвращает Timeout, если штатное завершение не произошло вовремя.
+    pub fn wait_for_exit(&mut self, timeout: Duration) -> Result<(), ProcessError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                terminate(&mut self.child);
+                return Err(ProcessError::Timeout);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Создаёт управляемый процесс и устанавливает отдельный канал QMP.
+    fn spawn_with_qmp(
+        executable: &Path,
+        args: &[impl AsRef<std::ffi::OsStr>],
+        startup_timeout: Duration,
+    ) -> Result<Self, ProcessError> {
         if startup_timeout.is_zero() {
             return Err(ProcessError::Timeout);
         }
@@ -82,10 +133,12 @@ impl QemuProcess {
         drop(listener);
 
         let mut child = Command::new(executable)
-            .args(smoke_arguments(address))
+            .args(args)
+            .arg("-qmp")
+            .arg(format!("tcp:{address},server=on,wait=off"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::inherit())
             .spawn()?;
 
         let deadline = Instant::now() + startup_timeout;
@@ -146,7 +199,7 @@ impl Drop for QemuProcess {
 }
 
 /// Формирует аргументы временного headless QEMU, без командной оболочки.
-fn smoke_arguments(address: SocketAddr) -> Vec<String> {
+fn smoke_arguments() -> Vec<String> {
     vec![
         "-machine".into(),
         "none".into(),
@@ -156,8 +209,6 @@ fn smoke_arguments(address: SocketAddr) -> Vec<String> {
         "-display".into(),
         "none".into(),
         "-S".into(),
-        "-qmp".into(),
-        format!("tcp:{address},server=on,wait=off"),
     ]
 }
 
@@ -175,11 +226,10 @@ mod tests {
 
     #[test]
     fn smoke_profile_is_headless_and_local() {
-        let address = "127.0.0.1:4242".parse().unwrap();
-        let args = smoke_arguments(address);
+        let args = smoke_arguments();
         assert!(args.contains(&"none".to_owned()));
         assert!(args.contains(&"tcg".to_owned()));
-        assert!(args.contains(&"tcp:127.0.0.1:4242,server=on,wait=off".to_owned()));
+        assert!(!args.contains(&"-qmp".to_owned()));
         assert!(args.contains(&"-S".to_owned()));
     }
 

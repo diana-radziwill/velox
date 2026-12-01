@@ -1,7 +1,7 @@
 //! CLI раннего прототипа Velox; не запускает гипервизор.
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 use velox_config::validate;
@@ -9,7 +9,7 @@ use velox_core::{VmLifecycle, VmRegistry};
 use velox_domain::{GuestOs, VmConfig, VmId, VmState};
 use velox_qemu::{
     Accelerator, QemuProcess, QmpClient, WindowsMedia, build_command, build_windows_command,
-    create_qcow2, initialize_uefi_vars,
+    WindowsSecurity, TpmEmulator, apply_windows_security, create_qcow2, initialize_uefi_vars,
 };
 
 /// Возвращает пример конфигурации для проверки ранних компонентов.
@@ -34,6 +34,8 @@ fn print_help() {
     println!("  disk-create <qemu-img> <disk> <ГиБ>  Создание QCOW2");
     println!("  uefi-vars-init <template> <vars>   Копирование NVRAM без перезаписи");
     println!("  windows-plan <disk> <iso> <code> <vars>  План установки Windows");
+    println!("  windows-secure-plan <disk> <iso> <code> <vars> <tpm-socket>");
+    println!("  windows-boot <qemu> <disk> <iso> <code> <vars> [tpm-socket]");
 }
 
 /// Демонстрирует реестр и допустимые переходы состояний.
@@ -138,22 +140,8 @@ fn run_uefi_vars_init(mut args: impl Iterator<Item = String>) -> Result<(), Stri
 ///
 /// Ничего не запускает, не меняет диски и не сохраняет конфигурации.
 fn run_windows_plan(mut args: impl Iterator<Item = String>) -> Result<(), String> {
-    let media = WindowsMedia {
-        disk: args.next().ok_or("не указан путь к диску QCOW2")?.into(),
-        installer_iso: args.next().ok_or("не указан установочный ISO")?.into(),
-        ovmf_code: args.next().ok_or("не указан OVMF_CODE")?.into(),
-        ovmf_vars: args
-            .next()
-            .ok_or("не указан индивидуальный OVMF_VARS")?
-            .into(),
-    };
-    let accelerator = if cfg!(windows) {
-        Accelerator::Whpx
-    } else {
-        Accelerator::Kvm
-    };
-    let command = build_windows_command(&demo_config(), &media, accelerator)
-        .map_err(|error| error.to_string())?;
+    let media = read_windows_media(&mut args)?;
+    let command = prepare_windows_plan(&media, None)?;
     println!("Исполняемый файл: {:?}", command.executable);
     for argument in command.args {
         println!("  {argument:?}");
@@ -162,6 +150,90 @@ fn run_windows_plan(mut args: impl Iterator<Item = String>) -> Result<(), String
     println!("Команда не выполнялась; официальная установка Windows 11 пока не поддерживается.");
     Ok(())
 }
+
+
+/// Подготавливает носители Windows из четырёх следующих аргументов.
+fn read_windows_media(args: &mut impl Iterator<Item = String>) -> Result<WindowsMedia, String> {
+    Ok(WindowsMedia {
+        disk: args.next().ok_or("не указан путь к диску QCOW2")?.into(),
+        installer_iso: args.next().ok_or("не указан установочный ISO")?.into(),
+        ovmf_code: args.next().ok_or("не указан OVMF_CODE")?.into(),
+        ovmf_vars: args
+            .next()
+            .ok_or("не указан индивидуальный OVMF_VARS")?
+            .into(),
+    })
+}
+
+/// Создаёт план оборудования и, по запросу, добавляет TPM и Secure Boot.
+fn prepare_windows_plan(
+    media: &WindowsMedia,
+    tpm_socket: Option<PathBuf>,
+) -> Result<velox_qemu::QemuCommand, String> {
+    let accelerator = if cfg!(windows) {
+        Accelerator::Whpx
+    } else {
+        Accelerator::Kvm
+    };
+    let mut command = build_windows_command(&demo_config(), media, accelerator)
+        .map_err(|error| error.to_string())?;
+    if let Some(socket) = tpm_socket {
+        apply_windows_security(
+            &mut command,
+            &WindowsSecurity {
+                secure_boot: true,
+                tpm: Some(TpmEmulator { socket }),
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(command)
+}
+
+/// Формирует защищённый план Windows 11 без запуска QEMU.
+fn run_windows_secure_plan(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let media = read_windows_media(&mut args)?;
+    let socket = args.next().ok_or("не указан путь к сокету swtpm")?;
+    let command = prepare_windows_plan(&media, Some(socket.into()))?;
+    println!("Исполняемый файл: {:?}", command.executable);
+    for argument in command.args {
+        println!("  {argument:?}");
+    }
+    println!("Требуется запущенный swtpm и OVMF с ключами Secure Boot.");
+    println!("План не запускает QEMU и не подтверждает соответствие Windows 11.");
+    Ok(())
+}
+
+/// Экспериментально запускает загрузочный профиль Windows с графическим окном.
+///
+/// Во время установки следует выключать гостя штатно. Потеря связи с CLI
+/// приводит к остановке дочернего процесса.
+fn run_windows_boot(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let executable = args.next().ok_or("не указан путь к qemu-system-x86_64")?;
+    let media = read_windows_media(&mut args)?;
+    let tpm = args.next().map(PathBuf::from);
+    if tpm.is_none() {
+        println!("Внимание: TPM и Secure Boot отключены. Windows 11 может отказать в установке.");
+    } else {
+        println!("Проверка запуска swtpm и регистрации ключей OVMF ещё не автоматизирована.");
+    }
+    let command = prepare_windows_plan(&media, tpm)?;
+    let mut process = QemuProcess::start_command(
+        Path::new(&executable),
+        &command,
+        Duration::from_secs(15),
+    )
+    .map_err(|error| error.to_string())?;
+    println!("QEMU запущен; состояние: {}", process.query_status().map_err(|e| e.to_string())?);
+    println!("Нажми Enter для запроса штатного выключения гостевой системы.");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    process.request_guest_shutdown().map_err(|e| e.to_string())?;
+    process.wait_for_exit(Duration::from_secs(60)).map_err(|e| e.to_string())?;
+    println!("Виртуальная машина завершена.");
+    Ok(())
+}
+
 
 /// Запускает команду CLI.
 fn main() -> ExitCode {
@@ -178,6 +250,8 @@ fn main() -> ExitCode {
         Some("disk-create") => run_disk_create(args),
         Some("uefi-vars-init") => run_uefi_vars_init(args),
         Some("windows-plan") => run_windows_plan(args),
+        Some("windows-secure-plan") => run_windows_secure_plan(args),
+        Some("windows-boot") => run_windows_boot(args),
         Some(other) => Err(format!("Неизвестная команда: {other}")),
     };
     match result {

@@ -34,6 +34,8 @@ pub enum WindowsPlanError {
     MissingFile(&'static str),
     /// Путь не может быть корректно передан QEMU.
     InvalidPath(&'static str),
+    /// В QEMU-команде нет ожидаемой машины Q35.
+    MissingMachine,
 }
 
 impl fmt::Display for WindowsPlanError {
@@ -42,6 +44,7 @@ impl fmt::Display for WindowsPlanError {
             Self::InvalidVm => write!(f, "неверная конфигурация виртуальной машины"),
             Self::MissingFile(name) => write!(f, "отсутствует файл: {name}"),
             Self::InvalidPath(name) => write!(f, "некорректный путь к файлу: {name}"),
+            Self::MissingMachine => write!(f, "команда не содержит ожидаемый Q35"),
         }
     }
 }

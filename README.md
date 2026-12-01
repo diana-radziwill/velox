@@ -2,7 +2,7 @@
 
 Velox — открытая Linux-first платформа виртуализации на Rust, ориентированная на бесшовное использование Windows-приложений в Linux.
 
-**Статус: ранняя разработка.** Есть QMP и smoke-тест QEMU, генератор SATA/UEFI-профиля и создание QCOW2; полноценная установка Windows 11, TPM 2.0, Secure Boot, GPUI и Wayland пока не подключены.
+**Статус: ранняя разработка.** Есть QMP, запуск QEMU, QCOW2, экспериментальная UEFI-загрузка с графическим окном и генерация параметров swtpm/Secure Boot. Полная автоматическая установка Windows 11 и проверка готовности TPM/OVMF ещё не реализованы.
 
 ## Быстрый старт (Windows или Linux)
 
@@ -30,6 +30,8 @@ cargo run -p velox-cli -- qemu-smoke qemu-system-x86_64
 - `velox-qemu`: генератор аргументов, QMP-клиент и временный контроллер headless-процесса.
 - `velox-cli`: демонстрационные команды и QMP status.
 - Планируемые компоненты: полный QEMU process supervisor, Unix socket, отдельный daemon, GPUI, viewer, guest tools.
+
+Новые команды: `windows-boot <qemu> <disk> <iso> <code> <vars> [tpm-socket]` и `windows-secure-plan <disk> <iso> <code> <vars> <tpm-socket>`. Первая запускает экспериментальный QEMU с графическим окном; вторая только печатает параметры. Для Windows 11 нужны корректные внешние swtpm и OVMF с ключами. Не используйте экспериментальный режим для важных данных.
 
 Подробнее о дисках и UEFI: [подготовка Windows-профиля](docs/development/windows-profile.md).
 
