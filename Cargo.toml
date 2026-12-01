@@ -1,6 +1,12 @@
-[package]
-name = "velox"
+[workspace]
+resolver = "3"
+members = ["apps/velox-cli", "crates/velox-domain", "crates/velox-core"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.88"
 
-[dependencies]
+[workspace.lints.rust]
+unsafe_code = "forbid"

@@ -3,5 +3,20 @@
 version = 4
 
 [[package]]
-name = "velox"
+name = "velox-cli"
+version = "0.1.0"
+dependencies = [
+ "velox-core",
+ "velox-domain",
+]
+
+[[package]]
+name = "velox-core"
+version = "0.1.0"
+dependencies = [
+ "velox-domain",
+]
+
+[[package]]
+name = "velox-domain"
 version = "0.1.0"
