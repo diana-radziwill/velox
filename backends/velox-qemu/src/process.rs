@@ -124,7 +124,7 @@ impl QemuProcess {
     pub fn shutdown(mut self, timeout: Duration) -> Result<(), ProcessError> {
         // QEMU может закрыть сокет до ответа quit, поэтому успешное
         // завершение процесса является главным критерием.
-        let request = self.qmp.execute("quit", None);
+        let _ = self.qmp.execute("quit", None);
         let deadline = Instant::now() + timeout;
         loop {
             if self.child.try_wait()?.is_some() {
@@ -135,8 +135,6 @@ impl QemuProcess {
                 return Err(ProcessError::Timeout);
             }
             thread::sleep(Duration::from_millis(25));
-            // Ошибку quit сохраняем, но не убиваем процесс до дедлайна.
-            let _ = &request;
         }
     }
 }
@@ -194,10 +192,7 @@ mod tests {
 
     #[test]
     fn zero_timeout_is_rejected() {
-        let result = QemuProcess::start_headless(
-            Path::new("qemu-system-x86_64"),
-            Duration::ZERO,
-        );
+        let result = QemuProcess::start_headless(Path::new("qemu-system-x86_64"), Duration::ZERO);
         assert!(matches!(result, Err(ProcessError::Timeout)));
     }
 }
