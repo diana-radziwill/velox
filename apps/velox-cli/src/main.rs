@@ -36,7 +36,9 @@ fn print_help() {
     println!("  uefi-vars-init <template> <vars>   Копирование NVRAM без перезаписи");
     println!("  windows-plan <disk> <iso> <code> <vars>  План установки Windows");
     println!("  windows-secure-plan <disk> <iso> <code> <vars> <tpm-socket>");
-    println!("  windows-boot <qemu> <disk> <iso> <code> <vars> [tpm-socket] [--tcg] [--memory-mib N]");
+    println!(
+        "  windows-boot <qemu> <disk> <iso> <code> <vars> [tpm-socket] [--tcg] [--memory-mib N]"
+    );
 }
 
 /// Демонстрирует реестр и допустимые переходы состояний.
@@ -142,7 +144,12 @@ fn run_uefi_vars_init(mut args: impl Iterator<Item = String>) -> Result<(), Stri
 /// Ничего не запускает, не меняет диски и не сохраняет конфигурации.
 fn run_windows_plan(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let media = read_windows_media(&mut args)?;
-    let command = prepare_windows_plan(&media, None, default_accelerator(), DEFAULT_WINDOWS_MEMORY_MIB)?;
+    let command = prepare_windows_plan(
+        &media,
+        None,
+        default_accelerator(),
+        DEFAULT_WINDOWS_MEMORY_MIB,
+    )?;
     println!("Исполняемый файл: {:?}", command.executable);
     for argument in command.args {
         println!("  {argument:?}");
@@ -245,8 +252,8 @@ fn prepare_windows_plan(
 ) -> Result<velox_qemu::QemuCommand, String> {
     let mut config = demo_config();
     config.memory_mib = memory_mib;
-    let mut command = build_windows_command(&config, media, accelerator)
-        .map_err(|error| error.to_string())?;
+    let mut command =
+        build_windows_command(&config, media, accelerator).map_err(|error| error.to_string())?;
     if let Some(socket) = tpm_socket {
         apply_windows_security(
             &mut command,
@@ -294,12 +301,8 @@ fn run_windows_boot(mut args: impl Iterator<Item = String>) -> Result<(), String
     } else {
         println!("Проверка запуска swtpm и регистрации ключей OVMF ещё не автоматизирована.");
     }
-    let command = prepare_windows_plan(
-        &media,
-        options.tpm,
-        options.accelerator,
-        options.memory_mib,
-    )?;
+    let command =
+        prepare_windows_plan(&media, options.tpm, options.accelerator, options.memory_mib)?;
     let mut process =
         QemuProcess::start_command(Path::new(&executable), &command, Duration::from_secs(15))
             .map_err(|error| error.to_string())?;
@@ -419,8 +422,6 @@ mod boot_options_tests {
 
     #[test]
     fn rejects_duplicate_tcg_flag() {
-        assert!(
-            parse_boot_options(["--tcg".to_owned(), "--tcg".to_owned()].into_iter()).is_err()
-        );
+        assert!(parse_boot_options(["--tcg".to_owned(), "--tcg".to_owned()].into_iter()).is_err());
     }
 }
