@@ -2,10 +2,14 @@
 //!
 //! Временный headless smoke-тест QEMU реализован; запуск Windows ещё не поддерживается.
 
+mod disk;
 mod process;
 mod qmp;
+mod windows;
 
+pub use disk::{DiskError, create_qcow2};
 pub use process::{ProcessError, QemuProcess};
+pub use windows::{WindowsMedia, WindowsPlanError, build_windows_command, initialize_uefi_vars};
 pub use qmp::{QmpClient, QmpError};
 
 use std::ffi::OsString;

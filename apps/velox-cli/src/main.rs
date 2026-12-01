@@ -7,7 +7,10 @@ use std::time::Duration;
 use velox_config::validate;
 use velox_core::{VmLifecycle, VmRegistry};
 use velox_domain::{GuestOs, VmConfig, VmId, VmState};
-use velox_qemu::{Accelerator, QemuProcess, QmpClient, build_command};
+use velox_qemu::{
+    Accelerator, QemuProcess, QmpClient, WindowsMedia, build_command, build_windows_command,
+    create_qcow2, initialize_uefi_vars,
+};
 
 /// Возвращает пример конфигурации для проверки ранних компонентов.
 fn demo_config() -> VmConfig {
@@ -28,6 +31,9 @@ fn print_help() {
     println!("  plan                         Пример аргументов QEMU (не выполняются)");
     println!("  qmp-status 127.0.0.1:4444    Запрос состояния уже запущенного QEMU");
     println!("  qemu-smoke <путь к QEMU>      Запуск пустого QEMU и завершение через QMP");
+    println!("  disk-create <qemu-img> <disk> <ГиБ>  Создание QCOW2");
+    println!("  uefi-vars-init <template> <vars>   Копирование NVRAM без перезаписи");
+    println!("  windows-plan <disk> <iso> <code> <vars>  План установки Windows");
 }
 
 /// Демонстрирует реестр и допустимые переходы состояний.
@@ -104,6 +110,58 @@ fn run_qemu_smoke(executable: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
+
+/// Создаёт новый QCOW2 через установленную утилиту qemu-img.
+fn run_disk_create(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let tool = args.next().ok_or("не указан путь к qemu-img")?;
+    let disk = args.next().ok_or("не указан путь к новому QCOW2")?;
+    let size: u32 = args
+        .next()
+        .ok_or("не указан размер диска в ГиБ")?
+        .parse()
+        .map_err(|error| format!("неверный размер: {error}"))?;
+    create_qcow2(Path::new(&tool), Path::new(&disk), size)
+        .map_err(|error| error.to_string())?;
+    println!("QCOW2-диск создан: {disk} ({size} ГиБ)");
+    Ok(())
+}
+
+/// Инициализирует индивидуальный UEFI NVRAM из шаблона.
+fn run_uefi_vars_init(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let source = args.next().ok_or("не указан шаблон OVMF_VARS")?;
+    let destination = args.next().ok_or("не указан путь к новому VARS")?;
+    initialize_uefi_vars(Path::new(&source), Path::new(&destination))
+        .map_err(|error| error.to_string())?;
+    println!("UEFI NVRAM создан: {destination}");
+    Ok(())
+}
+
+/// Выводит безопасный предварительный план оборудования Windows.
+///
+/// Ничего не запускает, не меняет диски и не сохраняет конфигурации.
+fn run_windows_plan(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let media = WindowsMedia {
+        disk: args.next().ok_or("не указан путь к диску QCOW2")?.into(),
+        installer_iso: args.next().ok_or("не указан установочный ISO")?.into(),
+        ovmf_code: args.next().ok_or("не указан OVMF_CODE")?.into(),
+        ovmf_vars: args.next().ok_or("не указан индивидуальный OVMF_VARS")?.into(),
+    };
+    let accelerator = if cfg!(windows) {
+        Accelerator::Whpx
+    } else {
+        Accelerator::Kvm
+    };
+    let command = build_windows_command(&demo_config(), &media, accelerator)
+        .map_err(|error| error.to_string())?;
+    println!("Исполняемый файл: {:?}", command.executable);
+    for argument in command.args {
+        println!("  {argument:?}");
+    }
+    println!("Профиль SATA/UEFI не включает TPM 2.0 и Secure Boot.");
+    println!("Команда не выполнялась; официальная установка Windows 11 пока не поддерживается.");
+    Ok(())
+}
+
 /// Запускает команду CLI.
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -116,6 +174,9 @@ fn main() -> ExitCode {
         Some("plan") => run_plan(),
         Some("qmp-status") => run_qmp_status(args.next()),
         Some("qemu-smoke") => run_qemu_smoke(args.next()),
+        Some("disk-create") => run_disk_create(args),
+        Some("uefi-vars-init") => run_uefi_vars_init(args),
+        Some("windows-plan") => run_windows_plan(args),
         Some(other) => Err(format!("Неизвестная команда: {other}")),
     };
     match result {

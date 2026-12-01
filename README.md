@@ -2,7 +2,7 @@
 
 Velox — открытая Linux-first платформа виртуализации на Rust, ориентированная на бесшовное использование Windows-приложений в Linux.
 
-**Статус: ранняя разработка.** Доступен запуск пустого QEMU для smoke-тестов; запуск гостевой Windows, KVM, GPUI и Wayland пока не подключены.
+**Статус: ранняя разработка.** Есть QMP и smoke-тест QEMU, генератор SATA/UEFI-профиля и создание QCOW2; полноценная установка Windows 11, TPM 2.0, Secure Boot, GPUI и Wayland пока не подключены.
 
 ## Быстрый старт (Windows или Linux)
 
@@ -29,7 +29,9 @@ cargo run -p velox-cli -- qemu-smoke qemu-system-x86_64
 - `velox-core`: жизненный цикл и реестр конфигураций в памяти.
 - `velox-qemu`: генератор аргументов, QMP-клиент и временный контроллер headless-процесса.
 - `velox-cli`: демонстрационные команды и QMP status.
-- Планируемые компоненты: QEMU process supervisor, Unix socket, отдельный daemon, GPUI, viewer, guest tools.
+- Планируемые компоненты: полный QEMU process supervisor, Unix socket, отдельный daemon, GPUI, viewer, guest tools.
+
+Подробнее о дисках и UEFI: [подготовка Windows-профиля](docs/development/windows-profile.md).
 
 Читайте [план разработки](docs/ROADMAP.md), [описание архитектуры](docs/architecture/overview.md), [стандарты](CODING_STANDARDS.md) и [AGENTS.md](AGENTS.md).
 

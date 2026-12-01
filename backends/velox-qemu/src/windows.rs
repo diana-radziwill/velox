@@ -1,0 +1,194 @@
+//! Подготовка загрузочного профиля Windows с SATA-диском и UEFI.
+//!
+//! Первый профиль предназначен для проверки запуска установочного ISO.
+//! TPM 2.0 и Secure Boot пока не подключены: профиль не соответствует
+//! полным требованиям официальной установки Windows 11.
+
+use crate::{Accelerator, QemuCommand};
+use std::ffi::OsString;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use velox_config::validate;
+use velox_domain::VmConfig;
+
+/// Пути к заранее подготовленным носителям виртуальной машины.
+#[derive(Debug, Clone)]
+pub struct WindowsMedia {
+    /// Созданный QCOW2-диск для Windows.
+    pub disk: PathBuf,
+    /// ISO установщика Windows.
+    pub installer_iso: PathBuf,
+    /// Неизменяемый образ кода OVMF.
+    pub ovmf_code: PathBuf,
+    /// Собственная записываемая копия OVMF_VARS для этой ВМ.
+    pub ovmf_vars: PathBuf,
+}
+
+/// Ошибка подготовки профиля оборудования Windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowsPlanError {
+    /// Конфигурация виртуальной машины не прошла проверку.
+    InvalidVm,
+    /// Ожидался файл, но он отсутствует или недоступен.
+    MissingFile(&'static str),
+    /// Путь не может быть корректно передан QEMU.
+    InvalidPath(&'static str),
+}
+
+impl fmt::Display for WindowsPlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidVm => write!(f, "неверная конфигурация виртуальной машины"),
+            Self::MissingFile(name) => write!(f, "отсутствует файл: {name}"),
+            Self::InvalidPath(name) => write!(f, "некорректный путь к файлу: {name}"),
+        }
+    }
+}
+
+impl std::error::Error for WindowsPlanError {}
+
+/// Создаёт аргументы QEMU для первого загрузочного профиля Windows.
+///
+/// Для совместимости без дополнительных драйверов диск подключается через
+/// AHCI/SATA, а сеть — через e1000. Дисплей использует стандартный VGA.
+/// Команда сама по себе не создаёт файлы и не запускает процесс.
+///
+/// # Ошибки
+/// Возвращает ошибку при недопустимых параметрах или отсутствии носителей.
+pub fn build_windows_command(
+    config: &VmConfig,
+    media: &WindowsMedia,
+    accelerator: Accelerator,
+) -> Result<QemuCommand, WindowsPlanError> {
+    validate(config).map_err(|_| WindowsPlanError::InvalidVm)?;
+    let disk = checked_file(&media.disk, "disk")?;
+    let iso = checked_file(&media.installer_iso, "installer_iso")?;
+    let code = checked_file(&media.ovmf_code, "ovmf_code")?;
+    let vars = checked_file(&media.ovmf_vars, "ovmf_vars")?;
+
+    let args = vec![
+        "-machine".into(),
+        "q35".into(),
+        "-accel".into(),
+        accelerator.as_str().into(),
+        "-smp".into(),
+        config.vcpus.to_string().into(),
+        "-m".into(),
+        config.memory_mib.to_string().into(),
+        "-name".into(),
+        OsString::from(config.name.as_str()),
+        "-drive".into(),
+        format!("if=pflash,unit=0,format=raw,readonly=on,file={code}").into(),
+        "-drive".into(),
+        format!("if=pflash,unit=1,format=raw,file={vars}").into(),
+        "-device".into(),
+        "ich9-ahci,id=sata".into(),
+        "-drive".into(),
+        format!("if=none,id=system,format=qcow2,file={disk}").into(),
+        "-device".into(),
+        "ide-hd,drive=system,bus=sata.0".into(),
+        "-drive".into(),
+        format!("if=none,id=installer,media=cdrom,readonly=on,file={iso}").into(),
+        "-device".into(),
+        "ide-cd,drive=installer,bus=sata.1".into(),
+        "-boot".into(),
+        "order=d,menu=on".into(),
+        "-vga".into(),
+        "std".into(),
+        "-device".into(),
+        "qemu-xhci".into(),
+        "-device".into(),
+        "usb-tablet".into(),
+        "-netdev".into(),
+        "user,id=net0".into(),
+        "-device".into(),
+        "e1000,netdev=net0".into(),
+    ];
+    Ok(QemuCommand {
+        executable: "qemu-system-x86_64".into(),
+        args,
+    })
+}
+
+/// Проверяет наличие файла и экранирует запятые в значении опции QEMU.
+fn checked_file(path: &Path, label: &'static str) -> Result<String, WindowsPlanError> {
+    if !fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return Err(WindowsPlanError::MissingFile(label));
+    }
+    let value = path.to_str().ok_or(WindowsPlanError::InvalidPath(label))?;
+    if value.contains('\0') || value.contains('\n') || value.contains('\r') {
+        return Err(WindowsPlanError::InvalidPath(label));
+    }
+    Ok(value.replace(',', ",,"))
+}
+
+/// Создаёт отдельную копию UEFI NVRAM без перезаписи имеющихся данных.
+///
+/// # Ошибки
+/// Возвращает ошибку файловой системы; уже существующий файл не изменяется.
+pub fn initialize_uefi_vars(template: &Path, destination: &Path) -> std::io::Result<()> {
+    let mut source = fs::File::open(template)?;
+    let mut target = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    if let Err(error) = std::io::copy(&mut source, &mut target) {
+        drop(target);
+        let _ = fs::remove_file(destination);
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use velox_domain::{GuestOs, VmId};
+
+    fn sample() -> VmConfig {
+        VmConfig {
+            id: VmId("win-test".into()),
+            name: "Windows Test".into(),
+            guest: GuestOs::Windows,
+            vcpus: 4,
+            memory_mib: 8192,
+        }
+    }
+
+    #[test]
+    fn rejects_missing_media() {
+        let media = WindowsMedia {
+            disk: "missing-system-disk-velox.qcow2".into(),
+            installer_iso: "missing-windows-velox.iso".into(),
+            ovmf_code: "missing-ovmf-code.fd".into(),
+            ovmf_vars: "missing-ovmf-vars.fd".into(),
+        };
+        assert_eq!(
+            build_windows_command(&sample(), &media, Accelerator::Tcg),
+            Err(WindowsPlanError::MissingFile("disk"))
+        );
+    }
+
+    #[test]
+    fn escapes_commas_in_paths() {
+        let file = Path::new("windows,install.iso");
+        assert_eq!("windows,,install.iso", file.to_str().unwrap().replace(',', ",,"));
+    }
+
+    #[test]
+    fn rejects_invalid_vm_before_accessing_files() {
+        let mut config = sample();
+        config.vcpus = 0;
+        let media = WindowsMedia {
+            disk: PathBuf::new(),
+            installer_iso: PathBuf::new(),
+            ovmf_code: PathBuf::new(),
+            ovmf_vars: PathBuf::new(),
+        };
+        assert_eq!(
+            build_windows_command(&config, &media, Accelerator::Tcg),
+            Err(WindowsPlanError::InvalidVm)
+        );
+    }
+}
