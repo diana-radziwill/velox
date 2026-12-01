@@ -57,7 +57,7 @@ pub fn build_command(
         OsString::from("-m"),
         OsString::from(config.memory_mib.to_string()),
         OsString::from("-name"),
-        OsString::from(&config.name),
+        OsString::from(config.name.as_str()),
         OsString::from("-nodefaults"),
         OsString::from("-display"),
         OsString::from("none"),

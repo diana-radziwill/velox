@@ -86,7 +86,10 @@ mod tests {
     fn duplicate_id_is_rejected() {
         let mut registry = VmRegistry::new();
         assert_eq!(registry.register(machine("vm1")), Ok(()));
-        assert_eq!(registry.register(machine("vm1")), Err(RegisterError::DuplicateId));
+        assert_eq!(
+            registry.register(machine("vm1")),
+            Err(RegisterError::DuplicateId)
+        );
         assert_eq!(registry.len(), 1);
     }
 
