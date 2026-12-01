@@ -8,8 +8,9 @@ use velox_config::validate;
 use velox_core::{VmLifecycle, VmRegistry};
 use velox_domain::{GuestOs, VmConfig, VmId, VmState};
 use velox_qemu::{
-    Accelerator, QemuProcess, QmpClient, WindowsMedia, build_command, build_windows_command,
-    WindowsSecurity, TpmEmulator, apply_windows_security, create_qcow2, initialize_uefi_vars,
+    Accelerator, QemuProcess, QmpClient, TpmEmulator, WindowsMedia, WindowsSecurity,
+    apply_windows_security, build_command, build_windows_command, create_qcow2,
+    initialize_uefi_vars,
 };
 
 /// Возвращает пример конфигурации для проверки ранних компонентов.
@@ -151,7 +152,6 @@ fn run_windows_plan(mut args: impl Iterator<Item = String>) -> Result<(), String
     Ok(())
 }
 
-
 /// Подготавливает носители Windows из четырёх следующих аргументов.
 fn read_windows_media(args: &mut impl Iterator<Item = String>) -> Result<WindowsMedia, String> {
     Ok(WindowsMedia {
@@ -218,22 +218,27 @@ fn run_windows_boot(mut args: impl Iterator<Item = String>) -> Result<(), String
         println!("Проверка запуска swtpm и регистрации ключей OVMF ещё не автоматизирована.");
     }
     let command = prepare_windows_plan(&media, tpm)?;
-    let mut process = QemuProcess::start_command(
-        Path::new(&executable),
-        &command,
-        Duration::from_secs(15),
-    )
-    .map_err(|error| error.to_string())?;
-    println!("QEMU запущен; состояние: {}", process.query_status().map_err(|e| e.to_string())?);
+    let mut process =
+        QemuProcess::start_command(Path::new(&executable), &command, Duration::from_secs(15))
+            .map_err(|error| error.to_string())?;
+    println!(
+        "QEMU запущен; состояние: {}",
+        process.query_status().map_err(|e| e.to_string())?
+    );
     println!("Нажми Enter для запроса штатного выключения гостевой системы.");
     let mut line = String::new();
-    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
-    process.request_guest_shutdown().map_err(|e| e.to_string())?;
-    process.wait_for_exit(Duration::from_secs(60)).map_err(|e| e.to_string())?;
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    process
+        .request_guest_shutdown()
+        .map_err(|e| e.to_string())?;
+    process
+        .wait_for_exit(Duration::from_secs(60))
+        .map_err(|e| e.to_string())?;
     println!("Виртуальная машина завершена.");
     Ok(())
 }
-
 
 /// Запускает команду CLI.
 fn main() -> ExitCode {

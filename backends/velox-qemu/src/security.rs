@@ -116,7 +116,12 @@ mod tests {
         )
         .unwrap();
         assert!(command.args.iter().any(|x| x == "q35,smm=on"));
-        assert!(command.args.iter().any(|x| x == "driver=cfi.pflash01,property=secure,value=on"));
+        assert!(
+            command
+                .args
+                .iter()
+                .any(|x| x == "driver=cfi.pflash01,property=secure,value=on")
+        );
     }
 
     #[test]
@@ -132,7 +137,12 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(command.args.iter().any(|x| x == "socket,id=chrtpm,path=/tmp/test,,swtpm.sock"));
+        assert!(
+            command
+                .args
+                .iter()
+                .any(|x| x == "socket,id=chrtpm,path=/tmp/test,,swtpm.sock")
+        );
         assert!(command.args.iter().any(|x| x == "tpm-tis,tpmdev=tpm0"));
     }
 
@@ -149,7 +159,10 @@ mod tests {
                 }),
             },
         );
-        assert!(matches!(result, Err(WindowsPlanError::InvalidPath("tpm_socket"))));
+        assert!(matches!(
+            result,
+            Err(WindowsPlanError::InvalidPath("tpm_socket"))
+        ));
         assert_eq!(initial, command);
     }
 }
