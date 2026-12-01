@@ -262,7 +262,12 @@ mod tests {
         let (address, server) = mock_server(|mut reader, mut writer| {
             greeting(&mut writer);
             let capabilities = read_command(&mut reader);
-            writeln!(writer, "{}", json!({"return": {}, "id": capabilities["id"]})).unwrap();
+            writeln!(
+                writer,
+                "{}",
+                json!({"return": {}, "id": capabilities["id"]})
+            )
+            .unwrap();
             let request = read_command(&mut reader);
             writeln!(
                 writer,
