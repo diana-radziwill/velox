@@ -173,7 +173,10 @@ mod tests {
     #[test]
     fn escapes_commas_in_paths() {
         let file = Path::new("windows,install.iso");
-        assert_eq!("windows,,install.iso", file.to_str().unwrap().replace(',', ",,"));
+        assert_eq!(
+            "windows,,install.iso",
+            file.to_str().unwrap().replace(',', ",,")
+        );
     }
 
     #[test]

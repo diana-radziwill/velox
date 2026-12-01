@@ -110,7 +110,6 @@ fn run_qemu_smoke(executable: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
-
 /// Создаёт новый QCOW2 через установленную утилиту qemu-img.
 fn run_disk_create(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let tool = args.next().ok_or("не указан путь к qemu-img")?;
@@ -120,8 +119,7 @@ fn run_disk_create(mut args: impl Iterator<Item = String>) -> Result<(), String>
         .ok_or("не указан размер диска в ГиБ")?
         .parse()
         .map_err(|error| format!("неверный размер: {error}"))?;
-    create_qcow2(Path::new(&tool), Path::new(&disk), size)
-        .map_err(|error| error.to_string())?;
+    create_qcow2(Path::new(&tool), Path::new(&disk), size).map_err(|error| error.to_string())?;
     println!("QCOW2-диск создан: {disk} ({size} ГиБ)");
     Ok(())
 }
@@ -144,7 +142,10 @@ fn run_windows_plan(mut args: impl Iterator<Item = String>) -> Result<(), String
         disk: args.next().ok_or("не указан путь к диску QCOW2")?.into(),
         installer_iso: args.next().ok_or("не указан установочный ISO")?.into(),
         ovmf_code: args.next().ok_or("не указан OVMF_CODE")?.into(),
-        ovmf_vars: args.next().ok_or("не указан индивидуальный OVMF_VARS")?.into(),
+        ovmf_vars: args
+            .next()
+            .ok_or("не указан индивидуальный OVMF_VARS")?
+            .into(),
     };
     let accelerator = if cfg!(windows) {
         Accelerator::Whpx

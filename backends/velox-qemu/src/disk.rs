@@ -73,7 +73,10 @@ mod tests {
     fn invalid_size_is_rejected_before_launch() {
         let tool = Path::new("qemu-img");
         let file = Path::new("disk.qcow2");
-        assert!(matches!(create_qcow2(tool, file, 0), Err(DiskError::InvalidSize)));
+        assert!(matches!(
+            create_qcow2(tool, file, 0),
+            Err(DiskError::InvalidSize)
+        ));
         assert!(matches!(
             create_qcow2(tool, file, 2049),
             Err(DiskError::InvalidSize)
@@ -85,7 +88,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "velox-qcow2-test-{}-{}",
             std::process::id(),
-            std::thread::current().name().unwrap_or("test")
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::write(&path, b"existing data").unwrap();
         assert!(matches!(

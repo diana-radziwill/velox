@@ -9,8 +9,8 @@ mod windows;
 
 pub use disk::{DiskError, create_qcow2};
 pub use process::{ProcessError, QemuProcess};
-pub use windows::{WindowsMedia, WindowsPlanError, build_windows_command, initialize_uefi_vars};
 pub use qmp::{QmpClient, QmpError};
+pub use windows::{WindowsMedia, WindowsPlanError, build_windows_command, initialize_uefi_vars};
 
 use std::ffi::OsString;
 use velox_config::{ValidationError, validate};
