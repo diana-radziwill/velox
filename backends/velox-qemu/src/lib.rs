@@ -1,24 +1,28 @@
-//! Построение аргументов запуска QEMU без запуска процесса.
+//! Бэкенд QEMU: построение аргументов и взаимодействие по QMP.
 //!
-//! Это ранний строитель команд: пока отсутствуют OVMF, TPM, диски, QMP и GPU.
+//! Запуск и остановка процесса QEMU пока не реализованы.
+
+mod qmp;
+
+pub use qmp::{QmpClient, QmpError};
 
 use std::ffi::OsString;
 use velox_config::{ValidationError, validate};
 use velox_domain::VmConfig;
 
-/// Ускоритель процессора, доступность которого проверит будущий host backend.
+/// Ускоритель; доступность должен проверить будущий модуль хоста.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Accelerator {
-    /// Linux Kernel Virtual Machine.
+    /// Linux KVM.
     Kvm,
-    /// Windows Hypervisor Platform (только для временной разработки).
+    /// Windows Hypervisor Platform.
     Whpx,
-    /// Программная эмуляция QEMU.
+    /// Программная эмуляция.
     Tcg,
 }
 
 impl Accelerator {
-    /// Возвращает строковый идентификатор QEMU.
+    /// Возвращает имя ускорителя в QEMU.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -29,19 +33,17 @@ impl Accelerator {
     }
 }
 
-/// Результат формирования команды: исполняемый файл и отдельные аргументы.
+/// Команда, не интерпретируемая командной оболочкой.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QemuCommand {
     pub executable: OsString,
     pub args: Vec<OsString>,
 }
 
-/// Формирует базовую команду запуска без выполнения.
-///
-/// Не проверяет наличие исполняемого файла и поддержку ускорителя.
+/// Строит базовые аргументы QEMU, но не запускает процесс.
 ///
 /// # Ошибки
-/// Возвращает нарушения конфигурации до построения команды.
+/// Возвращает нарушения конфигурации.
 pub fn build_command(
     config: &VmConfig,
     accelerator: Accelerator,

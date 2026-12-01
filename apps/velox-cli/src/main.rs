@@ -1,10 +1,12 @@
 //! CLI раннего прототипа Velox; не запускает гипервизор.
 
+use std::net::SocketAddr;
 use std::process::ExitCode;
+use std::time::Duration;
 use velox_config::validate;
 use velox_core::{VmLifecycle, VmRegistry};
 use velox_domain::{GuestOs, VmConfig, VmId, VmState};
-use velox_qemu::{Accelerator, build_command};
+use velox_qemu::{Accelerator, QmpClient, build_command};
 
 /// Возвращает пример конфигурации для проверки ранних компонентов.
 fn demo_config() -> VmConfig {
@@ -20,9 +22,10 @@ fn demo_config() -> VmConfig {
 /// Выводит доступные команды и их ограничения.
 fn print_help() {
     println!("Velox — прототип ядра без запуска ВМ");
-    println!("  help      Справка");
-    println!("  demo      Проверка реестра и жизненного цикла");
-    println!("  plan      Пример аргументов запуска QEMU (не выполняются)");
+    println!("  help                         Справка");
+    println!("  demo                         Проверка реестра и жизненного цикла");
+    println!("  plan                         Пример аргументов QEMU (не выполняются)");
+    println!("  qmp-status 127.0.0.1:4444    Запрос состояния уже запущенного QEMU");
 }
 
 /// Демонстрирует реестр и допустимые переходы состояний.
@@ -49,7 +52,7 @@ fn run_demo() -> Result<(), String> {
     Ok(())
 }
 
-/// Демонстрирует формирование массива аргументов QEMU.
+/// Демонстрирует построение массива аргументов QEMU.
 fn run_plan() -> Result<(), String> {
     let accelerator = if cfg!(windows) {
         Accelerator::Whpx
@@ -67,15 +70,32 @@ fn run_plan() -> Result<(), String> {
     Ok(())
 }
 
-/// Запускает один из доступных демонстрационных сценариев.
+/// Запрашивает состояние вручную запущенного QEMU по локальному QMP.
+fn run_qmp_status(address: Option<String>) -> Result<(), String> {
+    let address: SocketAddr = address
+        .ok_or_else(|| "укажите адрес 127.0.0.1:4444".to_owned())?
+        .parse()
+        .map_err(|error| format!("неверный адрес: {error}"))?;
+    let mut client =
+        QmpClient::connect_tcp(address, Duration::from_secs(3)).map_err(|e| e.to_string())?;
+    let status = client
+        .execute("query-status", None)
+        .map_err(|e| e.to_string())?;
+    println!("{status}");
+    Ok(())
+}
+
+/// Запускает команду CLI.
 fn main() -> ExitCode {
-    let result = match std::env::args().nth(1).as_deref() {
+    let mut args = std::env::args().skip(1);
+    let result = match args.next().as_deref() {
         None | Some("help" | "--help" | "-h") => {
             print_help();
             Ok(())
         }
         Some("demo") => run_demo(),
         Some("plan") => run_plan(),
+        Some("qmp-status") => run_qmp_status(args.next()),
         Some(other) => Err(format!("Неизвестная команда: {other}")),
     };
     match result {
