@@ -38,3 +38,7 @@ cargo run -p velox-cli -- qemu-smoke qemu-system-x86_64
 Читайте [план разработки](docs/ROADMAP.md), [описание архитектуры](docs/architecture/overview.md), [стандарты](CODING_STANDARDS.md) и [AGENTS.md](AGENTS.md).
 
 Лицензия исходного кода: GPL-3.0-or-later.
+
+### Диагностика цикла загрузки Windows 11
+
+Для Windows 11 24H2 и более новых версий требуются современные инструкции CPU, включая SSE4.2 и POPCNT. Windows-профиль Velox теперь задаёт `-cpu max` с TCG/WHPX и `-cpu host` с KVM. Если после подтверждения `Press any key to boot from CD or DVD` ВМ перезапускается, сначала проверьте модель CPU и ISO. Это не гарантирует исправление всех вариантов загрузочных циклов.

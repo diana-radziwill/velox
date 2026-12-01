@@ -75,6 +75,8 @@ pub fn build_windows_command(
         "q35".into(),
         "-accel".into(),
         accelerator.as_str().into(),
+        "-cpu".into(),
+        cpu_model(accelerator).into(),
         "-smp".into(),
         config.vcpus.to_string().into(),
         "-m".into(),
@@ -112,6 +114,14 @@ pub fn build_windows_command(
         executable: "qemu-system-x86_64".into(),
         args,
     })
+}
+
+/// Выбирает модель CPU с инструкциями для современных версий Windows.
+fn cpu_model(accelerator: Accelerator) -> &'static str {
+    match accelerator {
+        Accelerator::Tcg | Accelerator::Whpx => "max",
+        Accelerator::Kvm => "host",
+    }
 }
 
 /// Проверяет наличие файла и экранирует запятые в значении опции QEMU.
@@ -157,6 +167,12 @@ mod tests {
             vcpus: 4,
             memory_mib: 8192,
         }
+    }
+
+    #[test]
+    fn tcg_uses_cpu_max_for_newer_windows() {
+        assert_eq!(cpu_model(Accelerator::Tcg), "max");
+        assert_eq!(cpu_model(Accelerator::Kvm), "host");
     }
 
     #[test]
