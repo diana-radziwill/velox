@@ -1,9 +1,11 @@
 //! Бэкенд QEMU: построение аргументов и взаимодействие по QMP.
 //!
-//! Запуск и остановка процесса QEMU пока не реализованы.
+//! Временный headless smoke-тест QEMU реализован; запуск Windows ещё не поддерживается.
 
+mod process;
 mod qmp;
 
+pub use process::{ProcessError, QemuProcess};
 pub use qmp::{QmpClient, QmpError};
 
 use std::ffi::OsString;

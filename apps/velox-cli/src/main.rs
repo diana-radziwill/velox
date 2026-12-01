@@ -1,12 +1,13 @@
 //! CLI раннего прототипа Velox; не запускает гипервизор.
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 use velox_config::validate;
 use velox_core::{VmLifecycle, VmRegistry};
 use velox_domain::{GuestOs, VmConfig, VmId, VmState};
-use velox_qemu::{Accelerator, QmpClient, build_command};
+use velox_qemu::{Accelerator, QemuProcess, QmpClient, build_command};
 
 /// Возвращает пример конфигурации для проверки ранних компонентов.
 fn demo_config() -> VmConfig {
@@ -26,6 +27,7 @@ fn print_help() {
     println!("  demo                         Проверка реестра и жизненного цикла");
     println!("  plan                         Пример аргументов QEMU (не выполняются)");
     println!("  qmp-status 127.0.0.1:4444    Запрос состояния уже запущенного QEMU");
+    println!("  qemu-smoke <путь к QEMU>      Запуск пустого QEMU и завершение через QMP");
 }
 
 /// Демонстрирует реестр и допустимые переходы состояний.
@@ -85,6 +87,23 @@ fn run_qmp_status(address: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
+/// Запускает временный QEMU без гостевой ОС и безопасно завершает его.
+fn run_qemu_smoke(executable: Option<String>) -> Result<(), String> {
+    let executable = executable.ok_or_else(|| {
+        "укажите путь к qemu-system-x86_64 (или qemu-system-x86_64.exe)".to_owned()
+    })?;
+    let mut process = QemuProcess::start_headless(Path::new(&executable), Duration::from_secs(8))
+        .map_err(|error| error.to_string())?;
+    println!("QEMU запущен, QMP подключён");
+    let status = process.query_status().map_err(|error| error.to_string())?;
+    println!("Состояние: {status}");
+    process
+        .shutdown(Duration::from_secs(3))
+        .map_err(|error| error.to_string())?;
+    println!("QEMU корректно завершён");
+    Ok(())
+}
+
 /// Запускает команду CLI.
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -96,6 +115,7 @@ fn main() -> ExitCode {
         Some("demo") => run_demo(),
         Some("plan") => run_plan(),
         Some("qmp-status") => run_qmp_status(args.next()),
+        Some("qemu-smoke") => run_qemu_smoke(args.next()),
         Some(other) => Err(format!("Неизвестная команда: {other}")),
     };
     match result {

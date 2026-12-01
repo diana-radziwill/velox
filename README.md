@@ -2,7 +2,7 @@
 
 Velox — открытая Linux-first платформа виртуализации на Rust, ориентированная на бесшовное использование Windows-приложений в Linux.
 
-**Статус: ранняя разработка.** Автоматический запуск виртуальных машин, KVM, GPUI и Wayland пока не подключены.
+**Статус: ранняя разработка.** Доступен запуск пустого QEMU для smoke-тестов; запуск гостевой Windows, KVM, GPUI и Wayland пока не подключены.
 
 ## Быстрый старт (Windows или Linux)
 
@@ -13,18 +13,21 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo run -p velox-cli -- demo
 cargo run -p velox-cli -- plan
+# При установленном QEMU:
+cargo run -p velox-cli -- qemu-smoke qemu-system-x86_64
 ```
 
 - `demo` проверяет регистрацию конфигурации и переходы состояний **в памяти**.
 - `plan` строит набор аргументов QEMU, но **не запускает процесс**. Диски, загрузка Windows, TPM и UEFI ещё не реализованы.
-- `qmp-status 127.0.0.1:4444` подключается к **уже запущенному** QEMU через QMP, выполняет handshake и команду `query-status`. Нужен локальный QMP TCP endpoint. Не открывайте QMP в сеть.
+- `qmp-status 127.0.0.1:4444` подключается к **уже запущенному** QEMU через QMP.
+- `qemu-smoke <путь к QEMU>` запускает **пустой** headless-процесс QEMU в TCG, запрашивает статус и завершает через QMP. Он не создаёт диск и не загружает Windows. Путь в Windows может быть `C:\\Program Files\\qemu\\qemu-system-x86_64.exe` (возьмите фактический путь установки). QMP временно использует loopback TCP; не открывайте его в сеть.
 
 ## Архитектура
 
 - `velox-domain`: независимые от платформы типы виртуальных машин.
 - `velox-config`: проверка инвариантов конфигурации.
 - `velox-core`: жизненный цикл и реестр конфигураций в памяти.
-- `velox-qemu`: генератор аргументов и начальный QMP-клиент (TCP loopback).
+- `velox-qemu`: генератор аргументов, QMP-клиент и временный контроллер headless-процесса.
 - `velox-cli`: демонстрационные команды и QMP status.
 - Планируемые компоненты: QEMU process supervisor, Unix socket, отдельный daemon, GPUI, viewer, guest tools.
 
