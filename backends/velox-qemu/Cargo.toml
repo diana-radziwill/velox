@@ -1,0 +1,13 @@
+[package]
+name = "velox-qemu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+velox-domain = { path = "../../crates/velox-domain" }
+velox-config = { path = "../../crates/velox-config" }
+
+[lints]
+workspace = true

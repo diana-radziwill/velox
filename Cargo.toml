@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["apps/velox-cli", "crates/velox-domain", "crates/velox-core"]
+members = [
+    "apps/velox-cli",
+    "crates/velox-domain",
+    "crates/velox-config",
+    "crates/velox-core",
+    "backends/velox-qemu",
+]
 
 [workspace.package]
 version = "0.1.0"

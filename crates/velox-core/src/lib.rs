@@ -1,4 +1,8 @@
-//! Правила переходов состояний ВМ, не зависящие от гипервизора.
+//! Платформонезависимые правила управления виртуальными машинами.
+
+mod registry;
+
+pub use registry::{RegisterError, VmRegistry};
 
 use std::fmt;
 use velox_domain::VmState;

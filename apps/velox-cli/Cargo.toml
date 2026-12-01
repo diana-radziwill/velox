@@ -8,6 +8,8 @@ rust-version.workspace = true
 [dependencies]
 velox-domain = { path = "../../crates/velox-domain" }
 velox-core = { path = "../../crates/velox-core" }
+velox-config = { path = "../../crates/velox-config" }
+velox-qemu = { path = "../../backends/velox-qemu" }
 
 [lints]
 workspace = true

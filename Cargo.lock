@@ -6,7 +6,16 @@ version = 4
 name = "velox-cli"
 version = "0.1.0"
 dependencies = [
+ "velox-config",
  "velox-core",
+ "velox-domain",
+ "velox-qemu",
+]
+
+[[package]]
+name = "velox-config"
+version = "0.1.0"
+dependencies = [
  "velox-domain",
 ]
 
@@ -14,9 +23,18 @@ dependencies = [
 name = "velox-core"
 version = "0.1.0"
 dependencies = [
+ "velox-config",
  "velox-domain",
 ]
 
 [[package]]
 name = "velox-domain"
 version = "0.1.0"
+
+[[package]]
+name = "velox-qemu"
+version = "0.1.0"
+dependencies = [
+ "velox-config",
+ "velox-domain",
+]
