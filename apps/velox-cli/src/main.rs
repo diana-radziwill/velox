@@ -6,8 +6,8 @@ compile_error!("Velox CLI поддерживает только Linux-хост")
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::process::ExitCode;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 use velox_config::validate;
 use velox_core::{VmLifecycle, VmRegistry};
@@ -240,7 +240,9 @@ fn run_vm_view(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         return Err("слишком много аргументов".into());
     }
     let reply = daemon_request(serde_json::json!({"command": "vm-viewer", "id": id}))?;
-    let socket = reply["socket"].as_str().ok_or("демон не вернул путь SPICE")?;
+    let socket = reply["socket"]
+        .as_str()
+        .ok_or("демон не вернул путь SPICE")?;
     if !Path::new(socket).is_absolute() {
         return Err("небезопасный путь к сокету SPICE".into());
     }

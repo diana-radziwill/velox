@@ -332,7 +332,10 @@ impl Drop for QemuProcess {
 
 /// Формирует настройку исключительно локального SPICE без TCP.
 fn spice_option(path: &str) -> String {
-    format!("unix=on,addr={},disable-ticketing=on", path.replace(',', ",,"))
+    format!(
+        "unix=on,addr={},disable-ticketing=on",
+        path.replace(',', ",,")
+    )
 }
 
 /// Формирует аргументы временного headless QEMU, без командной оболочки.
