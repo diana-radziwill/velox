@@ -1,0 +1,293 @@
+//! Пользовательский демон Velox: IPC и постоянный реестр конфигураций.
+//!
+//! На этом этапе демон не запускает гостевые ОС. QEMU будет подключён
+//! к нему отдельным supervisor после стабилизации контракта IPC.
+
+#[cfg(not(target_os = "linux"))]
+compile_error!("velox-daemon поддерживает только Linux");
+
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use velox_config::validate;
+use velox_domain::{GuestOs, VmConfig, VmId};
+
+const MAX_REQUEST: u64 = 65_536;
+
+/// Возвращает пользовательский каталог для сокета управления.
+fn runtime_dir() -> io::Result<PathBuf> {
+    let path = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "XDG_RUNTIME_DIR не задан"))?;
+    Ok(path.join("velox"))
+}
+
+/// Возвращает пользовательский каталог постоянных данных.
+fn state_dir() -> io::Result<PathBuf> {
+    if let Some(path) = std::env::var_os("XDG_STATE_HOME") {
+        return Ok(PathBuf::from(path).join("velox"));
+    }
+    let home = std::env::var_os("HOME")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME не задан"))?;
+    Ok(PathBuf::from(home).join(".local/state/velox"))
+}
+
+/// Создаёт приватный каталог или проверяет его права доступа.
+fn private_dir(path: &Path) -> io::Result<()> {
+    if !path.exists() {
+        let mut builder = DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(path)?;
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "небезопасный каталог Velox"));
+    }
+    if metadata.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "каталог Velox должен иметь права 0700",
+        ));
+    }
+    Ok(())
+}
+
+/// Преобразует значения JSON в проверенную конфигурацию гостя.
+fn parse_vm(value: &Value) -> Result<VmConfig, String> {
+    let id = value["id"].as_str().ok_or("поле id обязательно")?;
+    let name = value["name"].as_str().ok_or("поле name обязательно")?;
+    let guest = match value["guest"].as_str() {
+        Some("windows") => GuestOs::Windows,
+        Some("linux") => GuestOs::Linux,
+        Some("other") => GuestOs::Other,
+        _ => return Err("guest должен быть windows, linux или other".into()),
+    };
+    let vcpus = value["vcpus"]
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .ok_or("vcpus вне диапазона")?;
+    let memory_mib = value["memory_mib"].as_u64().ok_or("memory_mib вне диапазона")?;
+    let vm = VmConfig {
+        id: VmId(id.to_owned()),
+        name: name.to_owned(),
+        guest,
+        vcpus,
+        memory_mib,
+    };
+    validate(&vm).map_err(|errors| format!("ошибки конфигурации: {errors:?}"))?;
+    Ok(vm)
+}
+
+/// Преобразует доменную модель в стабильный формат хранения.
+fn vm_json(vm: &VmConfig) -> Value {
+    let guest = match vm.guest {
+        GuestOs::Windows => "windows",
+        GuestOs::Linux => "linux",
+        GuestOs::Other => "other",
+    };
+    json!({
+        "id": vm.id.0, "name": vm.name, "guest": guest,
+        "vcpus": vm.vcpus, "memory_mib": vm.memory_mib
+    })
+}
+
+/// Реестр ВМ с атомарным сохранением конфигураций.
+struct Store {
+    path: PathBuf,
+    machines: BTreeMap<String, VmConfig>,
+}
+
+impl Store {
+    /// Загружает реестр, проверяя каждую сохранённую запись.
+    fn open(path: PathBuf) -> Result<Self, String> {
+        let mut store = Self {
+            path,
+            machines: BTreeMap::new(),
+        };
+        if store.path.exists() {
+            let bytes = fs::read(&store.path).map_err(|e| e.to_string())?;
+            let document: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let records = document
+                .as_array()
+                .ok_or("формат хранилища должен быть массивом")?;
+            for entry in records {
+                let vm = parse_vm(entry)?;
+                if store.machines.insert(vm.id.0.clone(), vm).is_some() {
+                    return Err("найден повторный ID в хранилище".into());
+                }
+            }
+        }
+        Ok(store)
+    }
+
+    /// Сохраняет полный снимок без перезаписи исходного файла до rename.
+    fn persist(&self) -> io::Result<()> {
+        let values: Vec<Value> = self.machines.values().map(vm_json).collect();
+        let data = serde_json::to_vec_pretty(&values).map_err(io::Error::other)?;
+        let tmp = self.path.with_extension(format!("{}.tmp", std::process::id()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        let result = (|| {
+            file.write_all(&data)?;
+            file.sync_all()?;
+            fs::rename(&tmp, &self.path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
+    }
+
+    /// Применяет одну команду к реестру с сохранением перед подтверждением.
+    fn handle(&mut self, request: &Value) -> Value {
+        match request["command"].as_str() {
+            Some("ping") => json!({"ok": true, "version": 1}),
+            Some("list") => {
+                let values: Vec<Value> = self.machines.values().map(vm_json).collect();
+                json!({"ok": true, "machines": values})
+            }
+            Some("create") => match parse_vm(&request["machine"]) {
+                Ok(vm) => {
+                    let id = vm.id.0.clone();
+                    if self.machines.contains_key(&id) {
+                        return json!({"ok": false, "error": "VM с таким ID уже существует"});
+                    }
+                    self.machines.insert(id.clone(), vm);
+                    if let Err(error) = self.persist() {
+                        self.machines.remove(&id);
+                        return json!({"ok": false, "error": error.to_string()});
+                    }
+                    json!({"ok": true, "id": id})
+                }
+                Err(error) => json!({"ok": false, "error": error}),
+            },
+            _ => json!({"ok": false, "error": "неизвестная команда"}),
+        }
+    }
+}
+
+/// Обрабатывает единственный ограниченный по размеру запрос на соединение.
+fn serve_client(stream: UnixStream, store: &mut Store) -> io::Result<()> {
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(stream);
+    let mut bytes = Vec::new();
+    let size = reader.by_ref().take(MAX_REQUEST + 1).read_until(b'\n', &mut bytes)?;
+    let response = if size == 0 || size as u64 > MAX_REQUEST || bytes.last() != Some(&b'\n') {
+        json!({"ok": false, "error": "некорректный размер запроса"})
+    } else {
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(request) => store.handle(&request),
+            Err(error) => json!({"ok": false, "error": error.to_string()}),
+        }
+    };
+    serde_json::to_writer(reader.get_mut(), &response).map_err(io::Error::other)?;
+    reader.get_mut().write_all(b"\n")?;
+    reader.get_mut().flush()
+}
+
+/// Удаляет сокет, принадлежащий завершившемуся демону.
+struct SocketGuard(PathBuf);
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Запускает локальный сервис управления конфигурациями.
+fn run() -> Result<(), String> {
+    let runtime = runtime_dir().map_err(|e| e.to_string())?;
+    let state = state_dir().map_err(|e| e.to_string())?;
+    private_dir(&runtime).map_err(|e| e.to_string())?;
+    private_dir(&state).map_err(|e| e.to_string())?;
+    let mut store = Store::open(state.join("machines.json"))?;
+    let socket = runtime.join("daemon.sock");
+    // Не удаляем чужой или устаревший сокет без проверки владельца.
+    let listener = UnixListener::bind(&socket).map_err(|e| e.to_string())?;
+    let _guard = SocketGuard(socket.clone());
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))
+        .map_err(|e| e.to_string())?;
+    println!("Velox daemon: {}", socket.display());
+    for accepted in listener.incoming() {
+        match accepted {
+            Ok(stream) => {
+                if let Err(error) = serve_client(stream, &mut store) {
+                    eprintln!("IPC: {error}");
+                }
+            }
+            Err(error) => eprintln!("accept: {error}"),
+        }
+    }
+    Ok(())
+}
+
+/// Выводит результат запуска демона в код завершения.
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("velox-daemon: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_path() -> PathBuf {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("velox-store-{}-{stamp}", std::process::id()))
+    }
+
+    #[test]
+    fn creates_persists_and_reopens() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let answer = store.handle(&json!({
+            "command": "create",
+            "machine": {
+                "id": "test", "name": "Windows",
+                "guest": "windows", "vcpus": 4, "memory_mib": 6144
+            }
+        }));
+        assert_eq!(answer["ok"], true);
+        let duplicate = store.handle(&json!({
+            "command": "create",
+            "machine": {
+                "id": "test", "name": "Windows",
+                "guest": "windows", "vcpus": 4, "memory_mib": 6144
+            }
+        }));
+        assert_eq!(duplicate["ok"], false);
+        let reopened = Store::open(path.clone()).unwrap();
+        assert_eq!(reopened.machines.len(), 1);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_vm() {
+        assert!(parse_vm(&json!({"id": "bad id", "name": "X",
+            "guest": "windows", "vcpus": 0, "memory_mib": 0})).is_err());
+    }
+
+    #[test]
+    fn rejects_corrupted_store_without_overwriting() {
+        let path = test_path();
+        fs::write(&path, b"not-json").unwrap();
+        assert!(Store::open(path.clone()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"not-json");
+        fs::remove_file(path).unwrap();
+    }
+}

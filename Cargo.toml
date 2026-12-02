@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "apps/velox-cli",
+    "apps/velox-daemon",
     "crates/velox-domain",
     "crates/velox-config",
     "crates/velox-core",

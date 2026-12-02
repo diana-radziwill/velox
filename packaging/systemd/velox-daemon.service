@@ -1,0 +1,16 @@
+[Unit]
+Description=Velox User Virtualization Daemon
+Documentation=https://github.com/diana-radziwill/velox
+
+[Service]
+Type=simple
+ExecStart=%h/.cargo/bin/velox-daemon
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+RuntimeDirectory=velox
+RuntimeDirectoryMode=0700
+
+[Install]
+WantedBy=default.target

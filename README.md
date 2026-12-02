@@ -2,7 +2,7 @@
 
 **Velox** — открытая платформа виртуализации для Linux, нацеленная на максимально бесшовную интеграцию Windows-приложений в рабочий стол. Основной хост — Linux/Wayland (в первую очередь Hyprland); X11 предусмотрен позднее. Проект на Rust, интерфейс планируется на GPUI. Лицензия: GPL-3.0-or-later.
 
-> **Статус:** ранний прототип, не готовый менеджер виртуальных машин. Доступны QMP, создание QCOW2, SATA/UEFI-профиль Windows и экспериментальный запуск QEMU. Нет готового демона, GPUI viewer, автоматического TPM или полной установки Windows 11.
+> **Статус:** ранний прототип, не готовый менеджер виртуальных машин. Добавлен пользовательский демон с сохранением конфигураций. Доступны QMP, создание QCOW2, SATA/UEFI-профиль Windows и экспериментальный запуск QEMU. Нет готового демона, GPUI viewer, автоматического TPM или полной установки Windows 11.
 
 ## Linux / Omarchy
 
@@ -32,3 +32,18 @@ cargo test --workspace --locked
 `windows-boot <qemu> <qcow2> <iso> <ovmf-code> <ovmf-vars> [tpm-socket] [--tcg] [--memory-mib N]` запускает тестовую ВМ. Без `--tcg` используется KVM. Параметры прошивки должны соответствовать одной сборке; OVMF_VARS — индивидуальная копия. Не используйте важные данные: процесс пока принадлежит CLI и может принудительно завершиться при закрытии.
 
 См. [разработку на Omarchy](docs/development/linux-omarchy.md), [профиль Windows](docs/development/windows-profile.md), [архитектуру](docs/architecture/overview.md), [дорожную карту](docs/ROADMAP.md), [правила](CODING_STANDARDS.md) и [AGENTS.md](AGENTS.md).
+
+## Пользовательский демон (экспериментально)
+
+```bash
+cargo install --path apps/velox-daemon --locked
+mkdir -p ~/.config/systemd/user
+cp packaging/systemd/velox-daemon.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now velox-daemon.service
+cargo run -p velox-cli -- daemon-ping
+cargo run -p velox-cli -- vm-create windows11 "Windows 11" 4 6144
+cargo run -p velox-cli -- vm-list
+```
+
+Демон управляет пока **только конфигурациями**, а не работой QEMU. Описание [протокола и хранилища](docs/architecture/daemon.md).

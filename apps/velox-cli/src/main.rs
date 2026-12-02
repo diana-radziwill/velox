@@ -3,6 +3,8 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("Velox CLI поддерживает только Linux-хост");
 
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -31,6 +33,9 @@ fn print_help() {
     println!("Velox — прототип ядра без запуска ВМ");
     println!("  help                         Справка");
     println!("  host-check                   Проверка KVM, QEMU и OVMF на Linux");
+    println!("  daemon-ping                  Проверка подключения к демону");
+    println!("  vm-list                      Список сохранённых виртуальных машин");
+    println!("  vm-create <id> <name> <vcpus> <memory-mib>  Создать конфигурацию Windows");
     println!("  demo                         Проверка реестра и жизненного цикла");
     println!("  plan                         Пример аргументов QEMU (не выполняются)");
     println!("  qmp-status <путь к .sock>    Статус QEMU через Unix socket");
@@ -63,6 +68,104 @@ fn run_host_check() -> Result<(), String> {
     if !report.kvm.is_available() || !report.qemu.is_available() {
         return Err("недостаточно возможностей для запуска QEMU/KVM".into());
     }
+    Ok(())
+}
+
+/// Возвращает путь к пользовательскому сокету velox-daemon.
+fn daemon_socket() -> Result<PathBuf, String> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .ok_or("переменная XDG_RUNTIME_DIR не задана")?;
+    Ok(PathBuf::from(runtime).join("velox/daemon.sock"))
+}
+
+/// Отправляет единственный JSON-запрос локальному демону.
+///
+/// # Ошибки
+/// Возвращает сетевые, протокольные и прикладные ошибки.
+fn daemon_request(request: serde_json::Value) -> Result<serde_json::Value, String> {
+    let socket = daemon_socket()?;
+    let mut stream = UnixStream::connect(&socket).map_err(|error| {
+        format!(
+            "нет связи с velox-daemon ({}): {error}",
+            socket.display()
+        )
+    })?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|error| error.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|error| error.to_string())?;
+    serde_json::to_writer(&mut stream, &request).map_err(|error| error.to_string())?;
+    stream.write_all(b"\n").map_err(|error| error.to_string())?;
+    stream.flush().map_err(|error| error.to_string())?;
+    let mut reader = BufReader::new(stream);
+    let mut response = String::new();
+    let size = reader
+        .read_line(&mut response)
+        .map_err(|error| error.to_string())?;
+    if size == 0 || size > 65_536 {
+        return Err("некорректный ответ демона".into());
+    }
+    let reply: serde_json::Value =
+        serde_json::from_str(&response).map_err(|error| error.to_string())?;
+    if reply["ok"] != true {
+        return Err(reply["error"].as_str().unwrap_or("ошибка демона").to_owned());
+    }
+    Ok(reply)
+}
+
+/// Проверяет, работает ли пользовательский сервис.
+fn run_daemon_ping() -> Result<(), String> {
+    let reply = daemon_request(serde_json::json!({"command": "ping"}))?;
+    println!("Velox daemon: OK (IPC версия {})", reply["version"]);
+    Ok(())
+}
+
+/// Показывает сохранённые конфигурации без запуска ВМ.
+fn run_vm_list() -> Result<(), String> {
+    let reply = daemon_request(serde_json::json!({"command": "list"}))?;
+    let machines = reply["machines"].as_array().ok_or("ответ не содержит machines")?;
+    if machines.is_empty() {
+        println!("Пока нет сохранённых ВМ");
+    }
+    for machine in machines {
+        println!(
+            "{} — {} ({} vCPU, {} МиБ)",
+            machine["id"].as_str().unwrap_or("?"),
+            machine["name"].as_str().unwrap_or("?"),
+            machine["vcpus"],
+            machine["memory_mib"]
+        );
+    }
+    Ok(())
+}
+
+/// Создаёт новую конфигурацию Windows-гостя в хранилище демона.
+fn run_vm_create(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let id = args.next().ok_or("укажите id виртуальной машины")?;
+    let name = args.next().ok_or("укажите имя виртуальной машины")?;
+    let vcpus: u16 = args
+        .next()
+        .ok_or("укажите число vCPU")?
+        .parse()
+        .map_err(|_| "неверное число vCPU")?;
+    let memory_mib: u64 = args
+        .next()
+        .ok_or("укажите RAM в МиБ")?
+        .parse()
+        .map_err(|_| "неверный объём RAM")?;
+    if args.next().is_some() {
+        return Err("слишком много аргументов".into());
+    }
+    daemon_request(serde_json::json!({
+        "command": "create",
+        "machine": {
+            "id": id, "name": name, "guest": "windows",
+            "vcpus": vcpus, "memory_mib": memory_mib
+        }
+    }))?;
+    println!("Конфигурация ВМ сохранена: {id}");
     Ok(())
 }
 
@@ -354,6 +457,9 @@ fn main() -> ExitCode {
         }
         Some("demo") => run_demo(),
         Some("host-check") => run_host_check(),
+        Some("daemon-ping") => run_daemon_ping(),
+        Some("vm-list") => run_vm_list(),
+        Some("vm-create") => run_vm_create(args),
         Some("plan") => run_plan(),
         Some("qmp-status") => run_qmp_status(args.next()),
         Some("qemu-smoke") => run_qemu_smoke(args.next(), false),

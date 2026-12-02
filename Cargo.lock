@@ -118,6 +118,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "velox-daemon"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "velox-config",
+ "velox-domain",
+]
+
+[[package]]
 name = "velox-domain"
 version = "0.1.0"
 
