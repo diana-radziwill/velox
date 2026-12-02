@@ -112,9 +112,9 @@ impl Desktop {
                             this.selected = machines.first().map(|vm| vm.id.clone());
                         }
                         if this.pending_force_stop.as_ref().is_some_and(|id| {
-                            !machines
-                                .iter()
-                                .any(|vm| &vm.id == id && vm.state != "stopped")
+                            !machines.iter().any(|vm| {
+                                &vm.id == id && vm_state::allows("vm-force-stop", &vm.state)
+                            })
                         }) {
                             this.pending_force_stop = None;
                         }
@@ -126,8 +126,11 @@ impl Desktop {
                     }
                     Err(error) => {
                         this.message = error;
-                        // Сохраняем видимый список для диагностики, но не
-                        // разрешаем аварийное действие по устаревшему статусу.
+                        // Список сохраняем для диагностики, но его состояния
+                        // больше не достоверны, поэтому команды блокируются.
+                        for vm in &mut this.machines {
+                            vm.state = "unavailable".into();
+                        }
                         this.pending_force_stop = None;
                     }
                 }
