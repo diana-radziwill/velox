@@ -12,6 +12,7 @@ rust-version = "1.90"
 [dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["wayland", "x11"] }
 serde_json = "1.0"
+png = "0.17"
 
 [profile.dev]
 debug = 1

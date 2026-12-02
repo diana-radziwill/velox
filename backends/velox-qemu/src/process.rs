@@ -61,6 +61,7 @@ pub struct QemuProcess {
     qmp: QmpClient,
     _socket_dir: QmpSocketDir,
     spice_socket: Option<PathBuf>,
+    vnc_socket: Option<PathBuf>,
 }
 
 /// Приватный каталог QMP, автоматически удаляемый при завершении.
@@ -100,6 +101,7 @@ impl Drop for QmpSocketDir {
     fn drop(&mut self) {
         let _ = fs::remove_file(self.socket());
         let _ = fs::remove_file(self.0.join("display.sock"));
+        let _ = fs::remove_file(self.0.join("viewer-vnc.sock"));
         let _ = fs::remove_dir(&self.0);
     }
 }
@@ -183,6 +185,12 @@ impl QemuProcess {
     #[must_use]
     pub fn spice_socket(&self) -> Option<&Path> {
         self.spice_socket.as_deref()
+    }
+
+    /// Путь локального RFB/VNC-сокета для нативного GPUI Viewer.
+    #[must_use]
+    pub fn vnc_socket(&self) -> Option<&Path> {
+        self.vnc_socket.as_deref()
     }
 
     /// Проверяет, остался ли процесс QEMU живым, не блокируя поток.
@@ -275,6 +283,7 @@ impl QemuProcess {
         let qmp_address = format!("unix:{},server=on,wait=off", path.replace(',', ",,"));
 
         let spice_socket = spice.then(|| socket_dir.0.join("display.sock"));
+        let vnc_socket = spice.then(|| socket_dir.0.join("viewer-vnc.sock"));
         let mut command = Command::new(executable);
         command.args(args).arg("-qmp").arg(qmp_address);
         if let Some(path) = &spice_socket {
@@ -282,6 +291,12 @@ impl QemuProcess {
                 io::Error::new(io::ErrorKind::InvalidInput, "путь SPICE не UTF-8")
             })?;
             command.arg("-spice").arg(spice_option(path));
+        }
+        if let Some(path) = &vnc_socket {
+            let path = path.to_str().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "путь VNC не UTF-8")
+            })?;
+            command.arg("-vnc").arg(format!("unix:{}", path.replace(',', ",,")));
         }
         let mut child = command
             .stdin(Stdio::null())
@@ -308,6 +323,7 @@ impl QemuProcess {
                         qmp,
                         _socket_dir: socket_dir,
                         spice_socket,
+                        vnc_socket,
                     });
                 }
                 Err(_) => thread::sleep(Duration::from_millis(25)),

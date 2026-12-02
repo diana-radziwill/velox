@@ -285,6 +285,23 @@ impl Store {
                 }
                 json!({"ok": true, "id": id})
             }
+            Some("vm-native-viewer") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                if !self.machines.contains_key(id) {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                }
+                match self.supervisor.native_viewer_socket(id) {
+                    Ok(socket) => json!({
+                        "ok": true,
+                        "id": id,
+                        "protocol": "rfb+unix",
+                        "socket": socket
+                    }),
+                    Err(error) => json!({"ok": false, "error": error}),
+                }
+            }
             Some("vm-viewer") => {
                 let Some(id) = request["id"].as_str() else {
                     return json!({"ok": false, "error": "не указан ID"});

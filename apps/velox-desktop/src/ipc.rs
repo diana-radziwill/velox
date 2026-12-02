@@ -99,6 +99,21 @@ pub fn viewer_socket(id: &str) -> Result<String, String> {
         .ok_or_else(|| "Ответ не содержит путь к SPICE".to_owned())
 }
 
+/// Запрашивает локальный VNC/RFB-сокет для встроенного GPUI Viewer.
+pub fn native_viewer_socket(id: &str) -> Result<String, String> {
+    let reply = request("vm-native-viewer", Some(id))?;
+    if reply["protocol"] != "rfb+unix" {
+        return Err("демон вернул неожиданный протокол видеоканала".into());
+    }
+    let socket = reply["socket"]
+        .as_str()
+        .ok_or("демон не вернул путь VNC")?;
+    if !PathBuf::from(socket).is_absolute() {
+        return Err("ожидался абсолютный путь к локальному сокету".into());
+    }
+    Ok(socket.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

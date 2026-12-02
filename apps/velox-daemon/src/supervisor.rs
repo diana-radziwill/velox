@@ -201,6 +201,30 @@ impl Supervisor {
         Ok(socket.to_string_lossy().into_owned())
     }
 
+    /// Возвращает путь к приватному VNC-сокету для собственного GPUI Viewer.
+    ///
+    /// # Ошибки
+    /// Возвращает ошибку, если ВМ не запущена или видеоканал отсутствует.
+    pub fn native_viewer_socket(&mut self, id: &str) -> Result<String, String> {
+        let session = self.sessions.get_mut(id).ok_or("ВМ не запущена")?;
+        if session.kind != SessionKind::Windows {
+            return Err("Viewer доступен только для Windows-сессии".into());
+        }
+        if !session
+            .process
+            .is_alive()
+            .map_err(|error| error.to_string())?
+        {
+            self.sessions.remove(id);
+            return Err("QEMU уже завершился".into());
+        }
+        let socket = session
+            .process
+            .vnc_socket()
+            .ok_or("VNC не подключён к этой сессии")?;
+        Ok(socket.to_string_lossy().into_owned())
+    }
+
     /// Останавливает исключительно тестовую сессию без гостевой ОС.
     ///
     /// # Ошибки

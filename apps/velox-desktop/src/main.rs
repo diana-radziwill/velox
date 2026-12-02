@@ -7,6 +7,8 @@
 compile_error!("velox-desktop поддерживает только Linux");
 
 mod ipc;
+mod native_viewer;
+mod rfb;
 mod vm_state;
 
 use gpui::{
@@ -240,6 +242,49 @@ impl Desktop {
                 this.message = match result {
                     Ok(()) => "Viewer запущен".into(),
                     Err(error) => error,
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Подключает локальный RFB transport и открывает встроенное окно GPUI.
+    fn open_native_viewer(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy {
+            return;
+        }
+        let Some(id) = self.selected.clone() else {
+            self.message = "Выбери виртуальную машину".into();
+            return;
+        };
+        if !self
+            .machines
+            .iter()
+            .any(|vm| vm.id == id && vm_state::allows("vm-viewer", &vm.state))
+        {
+            self.message = "Windows должна быть запущена для открытия экрана".into();
+            return;
+        }
+        self.action_busy = true;
+        self.active_operation = Some(format!("Подключение встроенного Viewer: {id}"));
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let socket = ipc::native_viewer_socket(&id)?;
+                    let viewer = rfb::Viewer::connect(Path::new(&socket))?;
+                    Ok::<(String, rfb::Viewer), String>((id, viewer))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                this.active_operation = None;
+                this.message = match result {
+                    Ok((id, viewer)) => match native_viewer::open(cx, viewer, &id) {
+                        Ok(()) => format!("Нативный GPUI Viewer открыт: {id}"),
+                        Err(error) => format!("Не удалось открыть окно Viewer: {error}"),
+                    },
+                    Err(error) => format!("Не удалось подключить VNC: {error}"),
                 };
                 cx.notify();
             });
@@ -560,7 +605,25 @@ impl Render for Desktop {
                                     } else {
                                         MUTED
                                     }))
-                                    .child("Открыть экран Windows")
+                                    .child("Открыть в GPUI Viewer")
+                                    .when(
+                                        !busy && vm_state::allows("vm-viewer", &selected_state),
+                                        |button| {
+                                            button.cursor_pointer().on_click(cx.listener(
+                                                |this, _, _, cx| {
+                                                    this.open_native_viewer(cx);
+                                                    cx.notify();
+                                                },
+                                            ))
+                                        },
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("open-external-viewer")
+                                    .text_sm()
+                                    .text_color(rgb(MUTED))
+                                    .child("Открыть через SPICE (резервный Viewer)")
                                     .when(
                                         !busy && vm_state::allows("vm-viewer", &selected_state),
                                         |button| {
@@ -572,12 +635,6 @@ impl Render for Desktop {
                                             ))
                                         },
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(MUTED))
-                                    .child("Встроенный GPUI Viewer — следующий этап. Экран пока открывается через SPICE."),
                             ),
                     ),
             )
