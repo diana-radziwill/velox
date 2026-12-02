@@ -15,3 +15,9 @@ serde_json = "1.0"
 
 [profile.dev]
 debug = 1
+
+# GPUI 0.2.2 -> zed-async-tar -> xattr 0.2.3.
+# libc >=0.2.190 убрал Linux ENOATTR; этот проверенный fix
+# использует ENODATA на Linux/Android. SHA закреплён.
+[patch.crates-io]
+xattr = { git = "https://github.com/ParriCode/xattr", rev = "4c4a4926eb04ca3c13888c8e3e474343dc709aee" }
