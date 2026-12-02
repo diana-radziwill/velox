@@ -9,8 +9,8 @@ compile_error!("velox-desktop поддерживает только Linux");
 mod ipc;
 
 use gpui::{
-    App, Application, Bounds, Context, IntoElement, Render, Window, WindowBounds, WindowOptions,
-    div, prelude::*, px, rgb, size, Timer,
+    App, Application, Bounds, Context, IntoElement, Render, Timer, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, rgb, size,
 };
 use std::path::Path;
 use std::process::{Command, Stdio};
