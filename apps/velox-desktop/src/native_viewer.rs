@@ -39,6 +39,8 @@ pub struct NativeViewer {
     transport: Viewer,
     focus: FocusHandle,
     image: Option<Arc<Image>>,
+    // Кадр ожидает асинхронной загрузки GPUI. До готовности виден старый.
+    pending_image: Option<Arc<Image>>,
     width: u16,
     height: u16,
     buttons: u8,
@@ -59,8 +61,14 @@ impl NativeViewer {
                                 Event::Frame(Frame { width, height, png }) => {
                                     viewer.width = width;
                                     viewer.height = height;
-                                    viewer.image =
-                                        Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
+                                    // Пока GPU не получил предыдущий кадр, не заменяем
+                                    // источник снова: иначе img() может рисовать пустоту.
+                                    if viewer.pending_image.is_none() {
+                                        viewer.pending_image = Some(Arc::new(Image::from_bytes(
+                                            ImageFormat::Png,
+                                            png,
+                                        )));
+                                    }
                                     viewer.status = format!("{width} × {height} · RFB");
                                 }
                                 Event::Disconnected(error) => {
@@ -82,6 +90,7 @@ impl NativeViewer {
             transport,
             focus: cx.focus_handle(),
             image: None,
+            pending_image: None,
             width: 0,
             height: 0,
             buttons: 0,
@@ -198,7 +207,15 @@ fn keysym(name: &str) -> Option<u32> {
 }
 
 impl Render for NativeViewer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // GPUI декодирует image-asset асинхронно. Не подменяем отображаемый
+        // источник до тех пор, пока новый RenderImage ещё не готов.
+        if let Some(pending) = self.pending_image.clone() {
+            if pending.clone().use_render_image(window, cx).is_some() {
+                self.image = Some(pending);
+                self.pending_image = None;
+            }
+        }
         let image = self.image.clone();
         let title = self.title.clone();
         let status = self.status.clone();
