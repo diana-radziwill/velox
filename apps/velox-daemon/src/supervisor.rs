@@ -66,7 +66,7 @@ impl Supervisor {
 
     /// Запускает гостевую Windows через KVM с сохранёнными дисками и UEFI.
     ///
-    /// На этом этапе дисплей отключён: отдельный viewer ещё не существует.
+    /// Используется локальный SPICE-видеоканал; GPUI Viewer ещё не реализован.
     /// Выделенная ранее копия OVMF_VARS будет изменяться гостевой системой.
     ///
     /// # Ошибки
@@ -79,12 +79,12 @@ impl Supervisor {
         self.ensure_stopped(id)?;
         let mut command = build_windows_command(config, media, Accelerator::Kvm)
             .map_err(|error| error.to_string())?;
-        // Демон запускается в пользовательской сессии systemd, где DISPLAY
-        // и WAYLAND_DISPLAY могут отсутствовать. До viewer используем headless.
+        // У демона нет зависимости от Wayland/DISPLAY; экран доступен через
+        // приватный SPICE-сокет, без локального окна QEMU.
         command
             .args
             .extend([OsString::from("-display"), OsString::from("none")]);
-        let process = QemuProcess::start_command(
+        let process = QemuProcess::start_command_with_spice(
             Path::new("qemu-system-x86_64"),
             &command,
             Duration::from_secs(15),
@@ -121,6 +121,33 @@ impl Supervisor {
             .query_status()
             .map_err(|error| error.to_string())?;
         Ok(state["status"].as_str().unwrap_or("unknown").to_owned())
+    }
+
+    /// Возвращает путь к приватному SPICE-сокету работающей Windows.
+    ///
+    /// Клиент подключается напрямую к дисплейному сокету без промежуточного
+    /// рендеринга в демоне. Сокет действителен только пока работает QEMU.
+    ///
+    /// # Ошибки
+    /// Возвращает ошибку, если Windows не запущена или видеоканал отсутствует.
+    pub fn viewer_socket(&mut self, id: &str) -> Result<String, String> {
+        let session = self.sessions.get_mut(id).ok_or("ВМ не запущена")?;
+        if session.kind != SessionKind::Windows {
+            return Err("Viewer доступен только для Windows-сессии".into());
+        }
+        if !session
+            .process
+            .is_alive()
+            .map_err(|error| error.to_string())?
+        {
+            self.sessions.remove(id);
+            return Err("QEMU уже завершился".into());
+        }
+        let socket = session
+            .process
+            .spice_socket()
+            .ok_or("SPICE не подключён к этой сессии")?;
+        Ok(socket.to_string_lossy().into_owned())
     }
 
     /// Останавливает исключительно тестовую сессию без гостевой ОС.

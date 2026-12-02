@@ -60,6 +60,7 @@ pub struct QemuProcess {
     child: Child,
     qmp: QmpClient,
     _socket_dir: QmpSocketDir,
+    spice_socket: Option<PathBuf>,
 }
 
 /// Приватный каталог QMP, автоматически удаляемый при завершении.
@@ -98,6 +99,7 @@ impl QmpSocketDir {
 impl Drop for QmpSocketDir {
     fn drop(&mut self) {
         let _ = fs::remove_file(self.socket());
+        let _ = fs::remove_file(self.0.join("display.sock"));
         let _ = fs::remove_dir(&self.0);
     }
 }
@@ -162,6 +164,27 @@ impl QemuProcess {
         Self::spawn_with_qmp(executable, &command.args, startup_timeout)
     }
 
+    /// Запускает QEMU с локальным SPICE-видеоканалом для Viewer.
+    ///
+    /// Отдельный приватный Unix socket обеспечивает вывод экрана и ввод
+    /// без открытия сетевого порта. Само окно здесь не создаётся.
+    ///
+    /// # Ошибки
+    /// Возвращает сбой запуска, QMP или создания сокета.
+    pub fn start_command_with_spice(
+        executable: &Path,
+        command: &QemuCommand,
+        startup_timeout: Duration,
+    ) -> Result<Self, ProcessError> {
+        Self::spawn_with_qmp_and_display(executable, &command.args, startup_timeout, true)
+    }
+
+    /// Возвращает путь SPICE-сокета активной сессии, если он включён.
+    #[must_use]
+    pub fn spice_socket(&self) -> Option<&Path> {
+        self.spice_socket.as_deref()
+    }
+
     /// Проверяет, остался ли процесс QEMU живым, не блокируя поток.
     ///
     /// Если процесс завершился, возвращает false. Отчёт о статусе QMP
@@ -206,6 +229,16 @@ impl QemuProcess {
         args: &[impl AsRef<std::ffi::OsStr>],
         startup_timeout: Duration,
     ) -> Result<Self, ProcessError> {
+        Self::spawn_with_qmp_and_display(executable, args, startup_timeout, false)
+    }
+
+    /// Подготавливает QMP и при необходимости видеоканал SPICE.
+    fn spawn_with_qmp_and_display(
+        executable: &Path,
+        args: &[impl AsRef<std::ffi::OsStr>],
+        startup_timeout: Duration,
+        spice: bool,
+    ) -> Result<Self, ProcessError> {
         if startup_timeout.is_zero() {
             return Err(ProcessError::Timeout);
         }
@@ -218,10 +251,16 @@ impl QemuProcess {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "путь QMP не UTF-8"))?;
         let qmp_address = format!("unix:{},server=on,wait=off", path.replace(',', ",,"));
 
-        let mut child = Command::new(executable)
-            .args(args)
-            .arg("-qmp")
-            .arg(qmp_address)
+        let spice_socket = spice.then(|| socket_dir.0.join("display.sock"));
+        let mut command = Command::new(executable);
+        command.args(args).arg("-qmp").arg(qmp_address);
+        if let Some(path) = &spice_socket {
+            let path = path.to_str().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "путь SPICE не UTF-8")
+            })?;
+            command.arg("-spice").arg(spice_option(path));
+        }
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -245,6 +284,7 @@ impl QemuProcess {
                         child,
                         qmp,
                         _socket_dir: socket_dir,
+                        spice_socket,
                     });
                 }
                 Err(_) => thread::sleep(Duration::from_millis(25)),
@@ -290,6 +330,11 @@ impl Drop for QemuProcess {
     }
 }
 
+/// Формирует настройку исключительно локального SPICE без TCP.
+fn spice_option(path: &str) -> String {
+    format!("unix=on,addr={},disable-ticketing=on", path.replace(',', ",,"))
+}
+
 /// Формирует аргументы временного headless QEMU, без командной оболочки.
 fn smoke_arguments() -> Vec<String> {
     vec![
@@ -317,12 +362,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spice_uses_unix_socket_and_escapes_commas() {
+        assert_eq!(
+            spice_option("/run/user/1000/velox,a/display.sock"),
+            "unix=on,addr=/run/user/1000/velox,,a/display.sock,disable-ticketing=on"
+        );
+    }
+
+    #[test]
     fn smoke_profile_is_headless_and_local() {
         let args = smoke_arguments();
         assert!(args.contains(&"none".to_owned()));
         assert!(args.contains(&"tcg".to_owned()));
         assert!(!args.contains(&"-qmp".to_owned()));
         assert!(args.contains(&"-S".to_owned()));
+    }
+
+    #[test]
+    fn smoke_session_does_not_expose_display() {
+        let session = QemuProcess::start_headless(
+            Path::new("not-installed-qemu-velox"),
+            Duration::from_secs(1),
+        );
+        assert!(session.is_err());
     }
 
     #[test]
