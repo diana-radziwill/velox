@@ -45,7 +45,9 @@ fn print_help() {
     println!("  vm-status <id>               Получить состояние QEMU");
     println!("  vm-view <id>                 Открыть SPICE Viewer (временный внешний клиент)");
     println!("  vm-pause <id>                Приостановить выполнение Windows");
-    println!("  vm-resume <id>               Возобновить загрузку Windows после подключения Viewer");
+    println!(
+        "  vm-resume <id>               Возобновить загрузку Windows после подключения Viewer"
+    );
     println!("  vm-shutdown <id>             Запросить штатное выключение Windows");
     println!("  vm-force-stop <id>           Аварийно остановить QEMU (опасно)");
     println!("  demo                         Проверка реестра и жизненного цикла");

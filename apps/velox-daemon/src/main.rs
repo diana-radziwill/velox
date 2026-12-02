@@ -302,7 +302,10 @@ impl Store {
                     Err(error) => json!({"ok": false, "error": error}),
                 }
             }
-            Some("vm-start" | "vm-status" | "vm-pause" | "vm-resume" | "vm-shutdown" | "vm-force-stop") => {
+            Some(
+                "vm-start" | "vm-status" | "vm-pause" | "vm-resume" | "vm-shutdown"
+                | "vm-force-stop",
+            ) => {
                 let Some(id) = request["id"].as_str() else {
                     return json!({"ok": false, "error": "не указан ID"});
                 };

@@ -150,7 +150,9 @@ impl Supervisor {
             .process
             .query_status()
             .map_err(|error| error.to_string())?;
-        let running = status["running"].as_bool().ok_or("QMP не вернул поле running")?;
+        let running = status["running"]
+            .as_bool()
+            .ok_or("QMP не вернул поле running")?;
         if running == !pause {
             return Ok(status["status"].as_str().unwrap_or("unknown").to_owned());
         }
