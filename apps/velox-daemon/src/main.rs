@@ -302,7 +302,7 @@ impl Store {
                     Err(error) => json!({"ok": false, "error": error}),
                 }
             }
-            Some("vm-start" | "vm-status" | "vm-shutdown" | "vm-force-stop") => {
+            Some("vm-start" | "vm-status" | "vm-pause" | "vm-resume" | "vm-shutdown" | "vm-force-stop") => {
                 let Some(id) = request["id"].as_str() else {
                     return json!({"ok": false, "error": "не указан ID"});
                 };
@@ -316,12 +316,14 @@ impl Store {
                         } else if let Some(media) = &saved.media {
                             self.supervisor
                                 .start_windows(&saved.config, media)
-                                .map(|()| "running".into())
+                                .map(|()| "prelaunch".into())
                         } else {
                             Err("сначала настрой носители через vm-media-set".into())
                         }
                     }
                     Some("vm-status") => self.supervisor.status(id),
+                    Some("vm-pause") => self.supervisor.set_windows_paused(id, true),
+                    Some("vm-resume") => self.supervisor.set_windows_paused(id, false),
                     Some("vm-shutdown") => self
                         .supervisor
                         .request_windows_shutdown(id)
@@ -541,6 +543,24 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn vm_pause_and_resume_require_started_session() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        store.handle(&json!({
+            "command": "create",
+            "machine": {
+                "id": "test", "name": "Windows",
+                "guest": "windows", "vcpus": 4, "memory_mib": 6144
+            }
+        }));
+        for command in ["vm-pause", "vm-resume"] {
+            let response = store.handle(&json!({"command": command, "id": "test"}));
+            assert_eq!(response["ok"], false);
+        }
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

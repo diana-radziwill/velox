@@ -66,7 +66,7 @@ impl Supervisor {
 
     /// Запускает гостевую Windows через KVM с сохранёнными дисками и UEFI.
     ///
-    /// Используется локальный SPICE-видеоканал; GPUI Viewer ещё не реализован.
+    /// Используется локальный SPICE-видеоканал; загрузка начинается на паузе.
     /// Выделенная ранее копия OVMF_VARS будет изменяться гостевой системой.
     ///
     /// # Ошибки
@@ -81,9 +81,11 @@ impl Supervisor {
             .map_err(|error| error.to_string())?;
         // У демона нет зависимости от Wayland/DISPLAY; экран доступен через
         // приватный SPICE-сокет, без локального окна QEMU.
-        command
-            .args
-            .extend([OsString::from("-display"), OsString::from("none")]);
+        command.args.extend([
+            OsString::from("-display"),
+            OsString::from("none"),
+            OsString::from("-S"),
+        ]);
         let process = QemuProcess::start_command_with_spice(
             Path::new("qemu-system-x86_64"),
             &command,
@@ -121,6 +123,53 @@ impl Supervisor {
             .query_status()
             .map_err(|error| error.to_string())?;
         Ok(state["status"].as_str().unwrap_or("unknown").to_owned())
+    }
+
+    /// Изменяет состояние гостевых vCPU без завершения QEMU.
+    ///
+    /// ВМ остается подключённой к диску и SPICE. Операции разрешены
+    /// только для Windows-сессий, чтобы не менять smoke-тесты.
+    ///
+    /// # Ошибки
+    /// Возвращает ошибку для отсутствующей сессии, отказа QMP или
+    /// повторной операции над уже остановленным/работающим гостем.
+    pub fn set_windows_paused(&mut self, id: &str, pause: bool) -> Result<String, String> {
+        let session = self.sessions.get_mut(id).ok_or("Windows не запущена")?;
+        if session.kind != SessionKind::Windows {
+            return Err("команда доступна только для Windows-сессии".into());
+        }
+        if !session
+            .process
+            .is_alive()
+            .map_err(|error| error.to_string())?
+        {
+            self.sessions.remove(id);
+            return Err("процесс QEMU уже завершился".into());
+        }
+        let status = session
+            .process
+            .query_status()
+            .map_err(|error| error.to_string())?;
+        let running = status["running"].as_bool().ok_or("QMP не вернул поле running")?;
+        if running == !pause {
+            return Ok(status["status"].as_str().unwrap_or("unknown").to_owned());
+        }
+        if pause {
+            session
+                .process
+                .pause_guest()
+                .map_err(|error| error.to_string())?;
+        } else {
+            session
+                .process
+                .resume_guest()
+                .map_err(|error| error.to_string())?;
+        }
+        let status = session
+            .process
+            .query_status()
+            .map_err(|error| error.to_string())?;
+        Ok(status["status"].as_str().unwrap_or("unknown").to_owned())
     }
 
     /// Возвращает путь к приватному SPICE-сокету работающей Windows.

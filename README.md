@@ -88,6 +88,19 @@ cargo run -p velox-cli -- vm-shutdown windows11
 sudo pacman -S --needed virt-viewer
 cargo run -p velox-cli -- vm-start windows11
 cargo run -p velox-cli -- vm-view windows11
+# После появления окна Viewer, в отдельном терминале:
+cargo run -p velox-cli -- vm-resume windows11
 ```
 
 Команда `vm-view` открывает окно с экраном и вводом гостя, при этом QEMU продолжает работать под управлением демона после закрытия Viewer. GPUI **ещё не подключён**: его встроенный интерфейс станет следующим этапом. Отсутствие поддержки TPM и Secure Boot по-прежнему может помешать установке Windows 11. Для выключения запрашивай `vm-shutdown`, дождись `stopped`; `vm-force-stop` опасен для данных.
+
+## Управление паузой при первой установке
+
+`vm-start` теперь создаёт Windows-сессию с `-S`: QEMU и видеоканал SPICE доступны, но гостевые vCPU **не выполняют код**, пока не отправлена команда `vm-resume`. Это исключает пропуск короткого приглашения загрузки с DVD до подключения Viewer.
+
+1. `vm-start windows11` — результат `prelaunch`.
+2. `vm-view windows11` — подключись к SPICE Viewer.
+3. `vm-resume windows11` — только после появления экрана начни загрузку.
+4. В работающей гостевой ОС можно использовать `vm-pause` и `vm-resume` (временная пауза vCPU, **не** сохранение ВМ).
+
+Закрытие окна Viewer не приостанавливает ВМ автоматически, чтобы Windows продолжала работать независимо от UI. Во время записи на диск `vm-force-stop` остаётся опасной командой.

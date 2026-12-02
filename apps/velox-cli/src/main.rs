@@ -44,6 +44,8 @@ fn print_help() {
     println!("  vm-start <id>                Запустить Windows через демон (без экрана)");
     println!("  vm-status <id>               Получить состояние QEMU");
     println!("  vm-view <id>                 Открыть SPICE Viewer (временный внешний клиент)");
+    println!("  vm-pause <id>                Приостановить выполнение Windows");
+    println!("  vm-resume <id>               Возобновить загрузку Windows после подключения Viewer");
     println!("  vm-shutdown <id>             Запросить штатное выключение Windows");
     println!("  vm-force-stop <id>           Аварийно остановить QEMU (опасно)");
     println!("  demo                         Проверка реестра и жизненного цикла");
@@ -254,7 +256,7 @@ fn run_vm_view(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         .map_err(|error| {
             format!("не удалось открыть remote-viewer: {error}. Установи пакет virt-viewer")
         })?;
-    println!("Открываю Viewer для {id}");
+    println!("Открываю Viewer для {id}. Если ВМ на паузе, выполни vm-resume после появления окна.");
     Ok(())
 }
 
@@ -556,6 +558,8 @@ fn main() -> ExitCode {
         Some("vm-start") => run_vm_action("vm-start", args),
         Some("vm-status") => run_vm_action("vm-status", args),
         Some("vm-view") => run_vm_view(args),
+        Some("vm-pause") => run_vm_action("vm-pause", args),
+        Some("vm-resume") => run_vm_action("vm-resume", args),
         Some("vm-shutdown") => run_vm_action("vm-shutdown", args),
         Some("vm-force-stop") => run_vm_action("vm-force-stop", args),
         Some("plan") => run_plan(),
