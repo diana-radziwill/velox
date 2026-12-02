@@ -36,6 +36,9 @@ fn print_help() {
     println!("  daemon-ping                  Проверка подключения к демону");
     println!("  vm-list                      Список сохранённых виртуальных машин");
     println!("  vm-create <id> <name> <vcpus> <memory-mib>  Создать конфигурацию Windows");
+    println!("  vm-smoke-start <id>          Запустить тестовую KVM-сессию через демон");
+    println!("  vm-smoke-status <id>         Проверить состояние KVM-сессии");
+    println!("  vm-smoke-stop <id>           Завершить тестовую KVM-сессию");
     println!("  demo                         Проверка реестра и жизненного цикла");
     println!("  plan                         Пример аргументов QEMU (не выполняются)");
     println!("  qmp-status <путь к .sock>    Статус QEMU через Unix socket");
@@ -167,6 +170,26 @@ fn run_vm_create(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         }
     }))?;
     println!("Конфигурация ВМ сохранена: {id}");
+    Ok(())
+}
+
+/// Управляет тестовой сессией через пользовательский демон.
+///
+/// Команды не загружают гостевую ОС и не используют сохранённые диски.
+fn run_vm_smoke(
+    command: &str,
+    mut args: impl Iterator<Item = String>,
+) -> Result<(), String> {
+    let id = args.next().ok_or("укажите ID зарегистрированной ВМ")?;
+    if args.next().is_some() {
+        return Err("слишком много аргументов".into());
+    }
+    let reply = daemon_request(serde_json::json!({"command": command, "id": id}))?;
+    println!(
+        "{} — {}",
+        id,
+        reply["status"].as_str().unwrap_or("unknown")
+    );
     Ok(())
 }
 
@@ -461,6 +484,9 @@ fn main() -> ExitCode {
         Some("daemon-ping") => run_daemon_ping(),
         Some("vm-list") => run_vm_list(),
         Some("vm-create") => run_vm_create(args),
+        Some("vm-smoke-start") => run_vm_smoke("smoke-start", args),
+        Some("vm-smoke-status") => run_vm_smoke("smoke-status", args),
+        Some("vm-smoke-stop") => run_vm_smoke("smoke-stop", args),
         Some("plan") => run_plan(),
         Some("qmp-status") => run_qmp_status(args.next()),
         Some("qemu-smoke") => run_qemu_smoke(args.next(), false),

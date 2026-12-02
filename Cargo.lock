@@ -124,6 +124,7 @@ dependencies = [
  "serde_json",
  "velox-config",
  "velox-domain",
+ "velox-qemu",
 ]
 
 [[package]]

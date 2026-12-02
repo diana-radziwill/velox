@@ -17,7 +17,8 @@
 - [ ] Хранилище образов дисков и полные VM bundles
 - [ ] Управляемый процесс swtpm, TPM 2.0, Secure Boot / OVMF
 - [x] Пользовательский демон systemd и минимальный Unix Socket IPC
-- [ ] Supervisor процессов QEMU и акторы жизненного цикла
+- [x] Базовый supervisor тестовых headless KVM-сессий в пользовательском демоне
+- [ ] Supervisor Windows-гостей с дисками, корректным ACPI shutdown и восстановлением после рестарта
 
 ## Desktop
 - [ ] GPUI интерфейс управления, тестирование под Hyprland/Wayland

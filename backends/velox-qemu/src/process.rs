@@ -162,6 +162,17 @@ impl QemuProcess {
         Self::spawn_with_qmp(executable, &command.args, startup_timeout)
     }
 
+    /// Проверяет, остался ли процесс QEMU живым, не блокируя поток.
+    ///
+    /// Если процесс завершился, возвращает false. Отчёт о статусе QMP
+    /// необходимо запрашивать отдельно.
+    ///
+    /// # Ошибки
+    /// Возвращает системную ошибку при проверке дочернего процесса.
+    pub fn is_alive(&mut self) -> Result<bool, ProcessError> {
+        Ok(self.child.try_wait()?.is_none())
+    }
+
     /// Запрашивает штатное выключение гостя через ACPI.
     ///
     /// # Ошибки

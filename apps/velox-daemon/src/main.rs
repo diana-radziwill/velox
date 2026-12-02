@@ -1,10 +1,13 @@
 //! Пользовательский демон Velox: IPC и постоянный реестр конфигураций.
 //!
-//! На этом этапе демон не запускает гостевые ОС. QEMU будет подключён
-//! к нему отдельным supervisor после стабилизации контракта IPC.
+//! Демон владеет тестовыми KVM-сессиями; запуск гостевой ОС будет добавлен позже.
 
 #[cfg(not(target_os = "linux"))]
 compile_error!("velox-daemon поддерживает только Linux");
+
+mod supervisor;
+
+use supervisor::Supervisor;
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -105,6 +108,7 @@ fn vm_json(vm: &VmConfig) -> Value {
 struct Store {
     path: PathBuf,
     machines: BTreeMap<String, VmConfig>,
+    supervisor: Supervisor,
 }
 
 impl Store {
@@ -113,6 +117,7 @@ impl Store {
         let mut store = Self {
             path,
             machines: BTreeMap::new(),
+            supervisor: Supervisor::default(),
         };
         if store.path.exists() {
             let bytes = fs::read(&store.path).map_err(|e| e.to_string())?;
@@ -177,6 +182,24 @@ impl Store {
                 }
                 Err(error) => json!({"ok": false, "error": error}),
             },
+            Some("smoke-start" | "smoke-status" | "smoke-stop") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID виртуальной машины"});
+                };
+                if !self.machines.contains_key(id) {
+                    return json!({"ok": false, "error": "виртуальная машина не зарегистрирована"});
+                }
+                let result = match request["command"].as_str() {
+                    Some("smoke-start") => self.supervisor.start_smoke(id).map(|()| "prelaunch".into()),
+                    Some("smoke-status") => self.supervisor.status(id),
+                    Some("smoke-stop") => self.supervisor.stop(id).map(|()| "stopped".into()),
+                    _ => unreachable!(),
+                };
+                match result {
+                    Ok(status) => json!({"ok": true, "id": id, "status": status}),
+                    Err(error) => json!({"ok": false, "error": error}),
+                }
+            }
             _ => json!({"ok": false, "error": "неизвестная команда"}),
         }
     }
@@ -285,6 +308,34 @@ mod tests {
         assert_eq!(duplicate["ok"], false);
         let reopened = Store::open(path.clone()).unwrap();
         assert_eq!(reopened.machines.len(), 1);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_smoke_commands_for_unknown_id() {
+        let path = test_path();
+        let mut store = Store::open(path).unwrap();
+        for command in ["smoke-start", "smoke-status", "smoke-stop"] {
+            let response = store.handle(&json!({"command": command, "id": "missing"}));
+            assert_eq!(response["ok"], false);
+        }
+    }
+
+    #[test]
+    fn new_registered_vm_reports_stopped() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let result = store.handle(&json!({
+            "command": "create",
+            "machine": {
+                "id": "vm1", "name": "Windows",
+                "guest": "windows", "vcpus": 4, "memory_mib": 6144
+            }
+        }));
+        assert_eq!(result["ok"], true);
+        let response = store.handle(&json!({"command": "smoke-status", "id": "vm1"}));
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["status"], "stopped");
         fs::remove_file(path).unwrap();
     }
 

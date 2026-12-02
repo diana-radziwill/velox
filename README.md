@@ -47,3 +47,15 @@ cargo run -p velox-cli -- vm-list
 ```
 
 Демон управляет пока **только конфигурациями**, а не работой QEMU. Описание [протокола и хранилища](docs/architecture/daemon.md).
+
+## Supervisor диагностических KVM-сессий
+
+После обновления `velox-daemon` можно запустить тестовый QEMU **из демона**, а затем закрыть CLI:
+
+```bash
+cargo run -p velox-cli -- vm-smoke-start windows11
+cargo run -p velox-cli -- vm-smoke-status windows11
+cargo run -p velox-cli -- vm-smoke-stop windows11
+```
+
+Команда `vm-smoke-start` не запускает Windows: она создаёт headless KVM-сессию без диска с 256 МиБ RAM. Процесс принадлежит демону, поэтому выход из CLI его не завершает. **Перезапуск или остановка самого демона завершат его дочерние QEMU-процессы**; возобновление после рестарта демона ещё не реализовано. Не используй эти команды для важных гостевых систем.
