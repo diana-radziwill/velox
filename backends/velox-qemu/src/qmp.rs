@@ -1,13 +1,14 @@
-//! Синхронный QMP-клиент для первого этапа интеграции с QEMU.
+//! Синхронный QMP-клиент поверх локального Unix domain socket.
 //!
-//! TCP допускается только для тестирования на loopback. Производственная реализация
-//! должна использовать локальный сокет, не выставляя QMP в сеть.
+//! Сокет QMP даёт административный доступ к гостю; путь должен находиться
+//! внутри приватного каталога, доступного только владельцу процесса.
 
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::time::Duration;
 
 const MAX_MESSAGE_BYTES: u64 = 1024 * 1024;
@@ -58,24 +59,21 @@ impl From<serde_json::Error> for QmpError {
 /// Отдельного фонового чтения пока нет, поэтому события между командами
 /// будут прочитаны при следующем запросе.
 pub struct QmpClient {
-    reader: BufReader<TcpStream>,
-    writer: TcpStream,
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
     next_id: u64,
     events: VecDeque<Value>,
 }
 
 impl QmpClient {
-    /// Подключается к QMP на локальном TCP-порту и выполняет handshake.
+    /// Подключается к локальному QMP Unix socket и выполняет handshake.
     ///
-    /// Используйте только loopback: QMP предоставляет административный доступ к ВМ.
+    /// Для безопасности сокет должен размещаться в приватном каталоге.
     ///
     /// # Ошибки
     /// Возвращает ошибку соединения, тайм-аута, приветствия или QMP capabilities.
-    pub fn connect_tcp(address: SocketAddr, timeout: Duration) -> Result<Self, QmpError> {
-        if !address.ip().is_loopback() {
-            return Err(QmpError::Protocol("QMP TCP разрешён только через loopback"));
-        }
-        let stream = TcpStream::connect_timeout(&address, timeout)?;
+    pub fn connect_unix(path: &Path, timeout: Duration) -> Result<Self, QmpError> {
+        let stream = UnixStream::connect(path)?;
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
         let writer = stream.try_clone()?;
@@ -179,29 +177,65 @@ impl QmpClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
+    use std::io::{BufRead, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::fs::DirBuilderExt;
     use std::thread;
 
+    /// Приватный каталог тестового Unix-сокета.
+    struct TestSocketDir(std::path::PathBuf);
+
+    impl TestSocketDir {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let root = std::env::temp_dir();
+            for _ in 0..100 {
+                let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let path = root.join(format!("velox-qmp-test-{}-{serial}", std::process::id()));
+                let mut builder = std::fs::DirBuilder::new();
+                builder.mode(0o700);
+                match builder.create(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => panic!("нельзя создать тестовый каталог: {error}"),
+                }
+            }
+            panic!("не найден свободный тестовый каталог");
+        }
+
+        fn socket(&self) -> std::path::PathBuf {
+            self.0.join("qmp.sock")
+        }
+    }
+
+    impl Drop for TestSocketDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.socket());
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
     fn mock_server(
-        handler: impl FnOnce(BufReader<TcpStream>, TcpStream) + Send + 'static,
-    ) -> (SocketAddr, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
+        handler: impl FnOnce(BufReader<UnixStream>, UnixStream) + Send + 'static,
+    ) -> (TestSocketDir, thread::JoinHandle<()>) {
+        let dir = TestSocketDir::new();
+        let listener = UnixListener::bind(dir.socket()).unwrap();
         let handle = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let reader = BufReader::new(stream.try_clone().unwrap());
             handler(reader, stream);
         });
-        (address, handle)
+        (dir, handle)
     }
 
-    fn greeting(writer: &mut TcpStream) {
+    fn greeting(writer: &mut UnixStream) {
         writer
             .write_all(b"{\"QMP\":{\"version\":{},\"capabilities\":[]}}\r\n")
             .unwrap();
     }
 
-    fn read_command(reader: &mut BufReader<TcpStream>) -> Value {
+    fn read_command(reader: &mut BufReader<UnixStream>) -> Value {
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
@@ -209,49 +243,34 @@ mod tests {
 
     #[test]
     fn handshake_and_status_query() {
-        let (address, server) = mock_server(|mut reader, mut writer| {
+        let (dir, server) = mock_server(|mut reader, mut writer| {
             greeting(&mut writer);
-            let capabilities = read_command(&mut reader);
-            assert_eq!(capabilities["execute"], "qmp_capabilities");
-            let reply = json!({"return": {}, "id": capabilities["id"]});
-            writeln!(writer, "{reply}").unwrap();
-
-            let request = read_command(&mut reader);
-            assert_eq!(request["execute"], "query-status");
+            let caps = read_command(&mut reader);
+            assert_eq!(caps["execute"], "qmp_capabilities");
+            writeln!(writer, "{}", json!({"return": {}, "id": caps["id"]})).unwrap();
+            let command = read_command(&mut reader);
+            assert_eq!(command["execute"], "query-status");
             writeln!(writer, "{}", json!({"event": "STOP", "data": {}})).unwrap();
             writeln!(
                 writer,
                 "{}",
-                json!({"return": {"status": "running"}, "id": request["id"]})
+                json!({"return": {"status": "running"}, "id": command["id"]})
             )
             .unwrap();
         });
-
-        let mut client = QmpClient::connect_tcp(address, Duration::from_secs(3)).unwrap();
-        let result = client.execute("query-status", None).unwrap();
-        assert_eq!(result["status"], "running");
-        let events = client.drain_events();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0]["event"], "STOP");
+        let mut client = QmpClient::connect_unix(&dir.socket(), Duration::from_secs(3)).unwrap();
+        assert_eq!(client.execute("query-status", None).unwrap()["status"], "running");
+        assert_eq!(client.drain_events()[0]["event"], "STOP");
         server.join().unwrap();
     }
 
     #[test]
-    fn rejects_non_loopback() {
-        let address = "192.0.2.1:4444".parse().unwrap();
-        assert!(matches!(
-            QmpClient::connect_tcp(address, Duration::from_millis(10)),
-            Err(QmpError::Protocol(_))
-        ));
-    }
-
-    #[test]
     fn rejects_invalid_greeting() {
-        let (address, server) = mock_server(|_reader, mut writer| {
+        let (dir, server) = mock_server(|_reader, mut writer| {
             writer.write_all(b"{\"unexpected\":true}\n").unwrap();
         });
         assert!(matches!(
-            QmpClient::connect_tcp(address, Duration::from_secs(3)),
+            QmpClient::connect_unix(&dir.socket(), Duration::from_secs(3)),
             Err(QmpError::Protocol(_))
         ));
         server.join().unwrap();
@@ -259,28 +278,32 @@ mod tests {
 
     #[test]
     fn propagates_remote_errors() {
-        let (address, server) = mock_server(|mut reader, mut writer| {
+        let (dir, server) = mock_server(|mut reader, mut writer| {
             greeting(&mut writer);
-            let capabilities = read_command(&mut reader);
+            let caps = read_command(&mut reader);
+            writeln!(writer, "{}", json!({"return": {}, "id": caps["id"]})).unwrap();
+            let command = read_command(&mut reader);
             writeln!(
                 writer,
                 "{}",
-                json!({"return": {}, "id": capabilities["id"]})
-            )
-            .unwrap();
-            let request = read_command(&mut reader);
-            writeln!(
-                writer,
-                "{}",
-                json!({"error": {"class": "CommandNotFound", "desc": "unknown"}, "id": request["id"]})
+                json!({"error": {"class": "CommandNotFound", "desc": "unknown"}, "id": command["id"]})
             )
             .unwrap();
         });
-        let mut client = QmpClient::connect_tcp(address, Duration::from_secs(3)).unwrap();
+        let mut client = QmpClient::connect_unix(&dir.socket(), Duration::from_secs(3)).unwrap();
         assert!(matches!(
             client.execute("unsupported-command", None),
             Err(QmpError::Remote { class, .. }) if class == "CommandNotFound"
         ));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn missing_socket_returns_io_error() {
+        let dir = TestSocketDir::new();
+        assert!(matches!(
+            QmpClient::connect_unix(&dir.socket(), Duration::from_millis(100)),
+            Err(QmpError::Io(_))
+        ));
     }
 }

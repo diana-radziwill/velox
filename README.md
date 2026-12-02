@@ -17,9 +17,10 @@ rustup default stable
 
 cargo run -p velox-cli -- host-check
 cargo run -p velox-cli -- qemu-smoke "$(command -v qemu-system-x86_64)"
+cargo run -p velox-cli -- kvm-smoke "$(command -v qemu-system-x86_64)"
 ```
 
-Команда `host-check` проверяет открытие /dev/kvm текущим пользователем, QEMU, qemu-img и типовые пути OVMF, но не гарантирует корректную загрузку гостя. Она не устанавливает пакеты и не меняет системные настройки.
+Команда `host-check` проверяет открытие /dev/kvm текущим пользователем, QEMU, qemu-img и типовые пути OVMF, но не гарантирует корректную загрузку гостя. `kvm-smoke` запускает QEMU с реальным ускорителем KVM и проверяет QMP через приватный Unix socket. Она не устанавливает пакеты и не меняет системные настройки.
 
 ```bash
 cargo fmt --all -- --check

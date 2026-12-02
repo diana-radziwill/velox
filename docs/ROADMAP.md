@@ -9,8 +9,10 @@
 - [x] Диагностика Linux-хоста: /dev/kvm, QEMU, qemu-img, OVMF
 
 ## Следующий этап — Linux Runtime
-- [ ] Проверка реального запуска Windows-гостя с KVM на Omarchy
-- [ ] QMP по приватному Unix Socket вместо TCP loopback
+- [x] Реальный headless smoke-тест QEMU с KVM
+- [ ] Проверка загрузки Windows-гостя с KVM на Omarchy
+- [x] QMP через приватный Unix socket с каталогом 0700
+- [ ] Фоновая асинхронная обработка событий QMP и ограниченные очереди
 - [ ] Постоянный реестр ВМ и корректная работа с дисками
 - [ ] Управляемый процесс swtpm, TPM 2.0, Secure Boot / OVMF
 - [ ] Демон, IPC и акторы жизненного цикла

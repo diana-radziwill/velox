@@ -19,6 +19,7 @@ id
 lsmod | grep -E '^kvm'
 qemu-system-x86_64 --version
 cargo run -p velox-cli -- host-check
+cargo run -p velox-cli -- kvm-smoke qemu-system-x86_64
 ```
 
 `host-check` пробует открыть /dev/kvm на чтение и запись; если получено Permission denied, проверь права устройства и группы текущего пользователя. Не меняй права через `chmod 666 /dev/kvm`. Если /dev/kvm отсутствует, проверь включение VT-x/AMD-V в UEFI/BIOS и загруженные модули ядра.
@@ -29,7 +30,7 @@ cargo run -p velox-cli -- host-check
 cargo run -p velox-cli -- qemu-smoke qemu-system-x86_64
 ```
 
-Smoke-тест использует TCG, чтобы проверить процесс QEMU/QMP независимо от KVM. Для реального Windows-гостя `windows-boot` на Linux использует KVM по умолчанию.
+Обычный `qemu-smoke` использует TCG, а `kvm-smoke` проверяет реальный KVM с `-accel kvm`. Оба используют приватный QMP Unix socket вместо TCP. Для реального Windows-гостя `windows-boot` на Linux использует KVM по умолчанию.
 
 Пример подготовки носителей:
 

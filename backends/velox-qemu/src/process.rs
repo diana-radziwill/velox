@@ -1,14 +1,15 @@
-//! Управление временным headless-процессом QEMU для smoke-тестов.
+//! Управление процессом QEMU с локальным приватным QMP Unix socket.
 //!
-//! Этот модуль пока не запускает Windows: он проверяет запуск, QMP и завершение.
-//! Временный QMP TCP-порт слушает только loopback и не предназначен для production.
+//! Пока процессом владеет CLI; закрытие сессии завершает QEMU.
 
 use crate::{QemuCommand, QmpClient, QmpError};
 use serde_json::Value;
 use std::fmt;
 use std::io;
-use std::net::TcpListener;
-use std::path::Path;
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -58,13 +59,54 @@ impl From<QmpError> for ProcessError {
 pub struct QemuProcess {
     child: Child,
     qmp: QmpClient,
+    _socket_dir: QmpSocketDir,
+}
+
+/// Приватный каталог QMP, автоматически удаляемый при завершении.
+struct QmpSocketDir(PathBuf);
+
+impl QmpSocketDir {
+    /// Создаёт уникальный каталог с правами 0700.
+    fn create() -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        for _ in 0..100 {
+            let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = root.join(format!("velox-{}-{serial}", std::process::id()));
+            let mut builder = DirBuilder::new();
+            builder.mode(0o700);
+            match builder.create(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "не удалось выбрать уникальный каталог QMP",
+        ))
+    }
+
+    /// Возвращает полный путь сокета QMP.
+    fn socket(&self) -> PathBuf {
+        self.0.join("qmp.sock")
+    }
+}
+
+impl Drop for QmpSocketDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.socket());
+        let _ = fs::remove_dir(&self.0);
+    }
 }
 
 impl QemuProcess {
     /// Запускает QEMU без оборудования и без гостевой ОС.
     ///
     /// Используется только для проверки наличия QEMU и работоспособности QMP.
-    /// QMP прослушивает временный TCP-порт исключительно на 127.0.0.1.
+    /// QMP открывается через Unix socket в каталоге с правами 0700.
     ///
     /// # Ошибки
     /// Возвращает ошибку запуска, раннего завершения или истечения тайм-аута.
@@ -73,6 +115,24 @@ impl QemuProcess {
         startup_timeout: Duration,
     ) -> Result<Self, ProcessError> {
         Self::spawn_with_qmp(executable, &smoke_arguments(), startup_timeout)
+    }
+
+    /// Запускает минимальную виртуальную машину с KVM без диска и дисплея.
+    ///
+    /// Проверяет фактическую инициализацию KVM, в отличие от проверки
+    /// существования /dev/kvm.
+    ///
+    /// # Ошибки
+    /// Возвращает ошибку, если KVM или QEMU недоступны.
+    pub fn start_kvm_smoke(
+        executable: &Path,
+        startup_timeout: Duration,
+    ) -> Result<Self, ProcessError> {
+        let args = [
+            "-machine", "q35", "-accel", "kvm", "-cpu", "host", "-smp", "1",
+            "-m", "256", "-nodefaults", "-display", "none", "-S",
+        ];
+        Self::spawn_with_qmp(executable, &args, startup_timeout)
     }
 
     /// Запускает QEMU по проверенному плану и подключается к локальному QMP.
@@ -126,16 +186,19 @@ impl QemuProcess {
         if startup_timeout.is_zero() {
             return Err(ProcessError::Timeout);
         }
-        // Порт освобождается перед запуском QEMU; здесь остаётся небольшое
-        // окно гонки, которое уберём с Unix Socket в Linux-бэкенде.
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let address = listener.local_addr()?;
-        drop(listener);
+        let socket_dir = QmpSocketDir::create()?;
+        let socket = socket_dir.socket();
+        // Запрещаем запятые в пути параметра QEMU, чтобы не допустить
+        // интерпретации части пути как отдельной опции.
+        let path = socket
+            .to_str()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "путь QMP не UTF-8"))?;
+        let qmp_address = format!("unix:{},server=on,wait=off", path.replace(',', ",,"));
 
         let mut child = Command::new(executable)
             .args(args)
             .arg("-qmp")
-            .arg(format!("tcp:{address},server=on,wait=off"))
+            .arg(qmp_address)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -153,8 +216,14 @@ impl QemuProcess {
 
             let remaining = deadline.saturating_duration_since(Instant::now());
             let attempt = remaining.min(Duration::from_millis(250));
-            match QmpClient::connect_tcp(address, attempt) {
-                Ok(qmp) => return Ok(Self { child, qmp }),
+            match QmpClient::connect_unix(&socket, attempt) {
+                Ok(qmp) => {
+                    return Ok(Self {
+                        child,
+                        qmp,
+                        _socket_dir: socket_dir,
+                    });
+                }
                 Err(_) => thread::sleep(Duration::from_millis(25)),
             }
         }

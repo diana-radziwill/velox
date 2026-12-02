@@ -3,7 +3,6 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("Velox CLI поддерживает только Linux-хост");
 
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -34,8 +33,9 @@ fn print_help() {
     println!("  host-check                   Проверка KVM, QEMU и OVMF на Linux");
     println!("  demo                         Проверка реестра и жизненного цикла");
     println!("  plan                         Пример аргументов QEMU (не выполняются)");
-    println!("  qmp-status 127.0.0.1:4444    Запрос состояния уже запущенного QEMU");
+    println!("  qmp-status <путь к .sock>    Статус QEMU через Unix socket");
     println!("  qemu-smoke <путь к QEMU>      Запуск пустого QEMU и завершение через QMP");
+    println!("  kvm-smoke <путь к QEMU>       Проверка реальной инициализации KVM");
     println!("  disk-create <qemu-img> <disk> <ГиБ>  Создание QCOW2");
     println!("  uefi-vars-init <template> <vars>   Копирование NVRAM без перезаписи");
     println!("  windows-plan <disk> <iso> <code> <vars>  План установки Windows");
@@ -104,31 +104,33 @@ fn run_plan() -> Result<(), String> {
     Ok(())
 }
 
-/// Запрашивает состояние вручную запущенного QEMU по локальному QMP.
-fn run_qmp_status(address: Option<String>) -> Result<(), String> {
-    let address: SocketAddr = address
-        .ok_or_else(|| "укажите адрес 127.0.0.1:4444".to_owned())?
-        .parse()
-        .map_err(|error| format!("неверный адрес: {error}"))?;
-    let mut client =
-        QmpClient::connect_tcp(address, Duration::from_secs(3)).map_err(|e| e.to_string())?;
+/// Запрашивает состояние вручную запущенного QEMU через локальный сокет.
+fn run_qmp_status(path: Option<String>) -> Result<(), String> {
+    let path = path.ok_or_else(|| "укажите путь к QMP Unix socket".to_owned())?;
+    let mut client = QmpClient::connect_unix(Path::new(&path), Duration::from_secs(3))
+        .map_err(|error| error.to_string())?;
     let status = client
         .execute("query-status", None)
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| error.to_string())?;
     println!("{status}");
     Ok(())
 }
 
-/// Запускает временный QEMU без гостевой ОС и безопасно завершает его.
-fn run_qemu_smoke(executable: Option<String>) -> Result<(), String> {
-    let executable = executable.ok_or_else(|| {
-        "укажите путь к qemu-system-x86_64 (или qemu-system-x86_64.exe)".to_owned()
-    })?;
-    let mut process = QemuProcess::start_headless(Path::new(&executable), Duration::from_secs(8))
-        .map_err(|error| error.to_string())?;
+/// Выполняет минимальный тест QEMU без гостевой системы.
+fn run_qemu_smoke(executable: Option<String>, kvm: bool) -> Result<(), String> {
+    let executable = executable.ok_or_else(|| "укажите путь к qemu-system-x86_64".to_owned())?;
+    let process_path = Path::new(&executable);
+    let mut process = if kvm {
+        QemuProcess::start_kvm_smoke(process_path, Duration::from_secs(8))
+    } else {
+        QemuProcess::start_headless(process_path, Duration::from_secs(8))
+    }
+    .map_err(|error| error.to_string())?;
     println!("QEMU запущен, QMP подключён");
-    let status = process.query_status().map_err(|error| error.to_string())?;
-    println!("Состояние: {status}");
+    println!(
+        "Состояние: {}",
+        process.query_status().map_err(|error| error.to_string())?
+    );
     process
         .shutdown(Duration::from_secs(3))
         .map_err(|error| error.to_string())?;
@@ -354,7 +356,8 @@ fn main() -> ExitCode {
         Some("host-check") => run_host_check(),
         Some("plan") => run_plan(),
         Some("qmp-status") => run_qmp_status(args.next()),
-        Some("qemu-smoke") => run_qemu_smoke(args.next()),
+        Some("qemu-smoke") => run_qemu_smoke(args.next(), false),
+        Some("kvm-smoke") => run_qemu_smoke(args.next(), true),
         Some("disk-create") => run_disk_create(args),
         Some("uefi-vars-init") => run_uefi_vars_init(args),
         Some("windows-plan") => run_windows_plan(args),
