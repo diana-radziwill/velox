@@ -7,13 +7,23 @@
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Максимальная площадь гостевого экрана (предотвращение OOM).
 const MAX_PIXELS: usize = 2560 * 1600;
 const MAX_NAME: usize = 4096;
+
+/// RFB SetPixelFormat для BGRX little-endian. Красный бит 16, зелёный 8, синий 0.
+const BGRX_PIXEL_FORMAT: [u8; 20] = [
+    0, 0, 0, 0, // SetPixelFormat + padding
+    32, 24, 0, 1, // bpp, depth, big-endian=0, true-color=1
+    0, 255, 0, 255, 0, 255, // максимумы каналов
+    16, 8, 0, // red/green/blue shifts
+    0, 0, 0, // padding
+];
 
 /// Готовый кадр для GPUI (PNG, собственные размеры).
 pub struct Frame {
@@ -37,7 +47,8 @@ pub enum Input {
 /// Подключение с управляемым жизненным циклом.
 /// Все обращения к Unix-сокету выполняются на отдельных потоках.
 pub struct Viewer {
-    events: Receiver<Event>,
+    /// Одно место под последний кадр; устаревшие кадры не накапливаются.
+    events: Arc<Mutex<Option<Event>>>,
     input: Sender<Input>,
     shutdown: UnixStream,
 }
@@ -59,17 +70,18 @@ impl Viewer {
         let input_socket = socket.try_clone().map_err(|e| e.to_string())?;
         let shutdown = socket.try_clone().map_err(|e| e.to_string())?;
         let (input_tx, input_rx) = mpsc::channel();
-        let (events_tx, events_rx) = mpsc::sync_channel(2);
+        let events = Arc::new(Mutex::new(None));
+        let producer = Arc::clone(&events);
         thread::spawn(move || {
             write_input(input_socket, input_rx);
         });
         thread::spawn(move || {
-            if let Err(error) = read_frames_with_size(socket, &events_tx, width, height) {
-                let _ = events_tx.try_send(Event::Disconnected(error.to_string()));
+            if let Err(error) = read_frames_with_size(socket, &producer, width, height) {
+                publish(&producer, Event::Disconnected(error.to_string()));
             }
         });
         Ok(Self {
-            events: events_rx,
+            events,
             input: input_tx,
             shutdown,
         })
@@ -77,11 +89,7 @@ impl Viewer {
 
     /// Получает последний готовый кадр без блокировки главного потока.
     pub fn poll(&self) -> Option<Event> {
-        let mut result = None;
-        while let Ok(event) = self.events.try_recv() {
-            result = Some(event);
-        }
-        result
+        self.events.lock().ok()?.take()
     }
 
     /// Направляет событие ввода в фоновый поток отправки.
@@ -111,6 +119,18 @@ fn read_u32(stream: &mut UnixStream) -> io::Result<u32> {
 
 fn protocol_error(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// Сохраняет только последнее событие; блокировка на очень короткое время.
+fn publish(slot: &Mutex<Option<Event>>, event: Event) {
+    if let Ok(mut latest) = slot.lock() {
+        *latest = Some(event);
+    }
+}
+
+/// Преобразует пиксель BGRX little-endian в RGBA.
+fn bgrx_to_rgba(pixel: &[u8]) -> [u8; 4] {
+    [pixel[2], pixel[1], pixel[0], 255]
 }
 
 /// Инициализирует RFB и запрашивает 32-bit BGRX little-endian Raw encoding.
@@ -149,14 +169,8 @@ fn handshake(stream: &mut UnixStream) -> io::Result<(u16, u16)> {
     let mut name = vec![0; name_length];
     stream.read_exact(&mut name)?;
 
-    // SetPixelFormat: BGRX в потоке, RGBA в буфере.
-    stream.write_all(&[
-        0, 0, 0, 0, // type + padding
-        32, 24, 1, 1, // bits per pixel, depth, little endian, truecolor
-        0, 255, 0, 255, 0, 255, // color maxima
-        16, 8, 0, // red/green/blue shifts
-        0, 0, 0, // padding
-    ])?;
+    // QEMU выдаёт BGRX little-endian; предыдущий big-endian=1 искажал цвета.
+    stream.write_all(&BGRX_PIXEL_FORMAT)?;
     // Raw 0 и DesktopSize -223.
     stream.write_all(&[2, 0, 0, 2, 0, 0, 0, 0, 255, 255, 255, 33])?;
     request_frame(stream, width, height, false)?;
@@ -185,11 +199,14 @@ fn request_frame(
 /// Вариант чтения с размерами framebuffer из handshake.
 fn read_frames_with_size(
     mut stream: UnixStream,
-    events: &SyncSender<Event>,
+    events: &Mutex<Option<Event>>,
     mut width: u16,
     mut height: u16,
 ) -> io::Result<()> {
     let mut rgba = vec![0u8; usize::from(width) * usize::from(height) * 4];
+    // Не пересоздаём GPUI PNG-ассет чаще ~30 кадров/с при потоке
+    // мелких обновлений (включая движение курсора).
+    let mut last_publish = Instant::now() - Duration::from_millis(34);
     loop {
         let mut message = [0u8; 1];
         stream.read_exact(&mut message)?;
@@ -233,18 +250,22 @@ fn read_frames_with_size(
                             .chunks_exact(4)
                             .zip(rgba[offset..offset + line.len()].chunks_exact_mut(4))
                         {
-                            dest.copy_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+                            dest.copy_from_slice(&bgrx_to_rgba(pixel));
                         }
                     }
                     changed = true;
                 }
                 if changed {
-                    // Если GUI отстаёт, пропускаем старый кадр вместо накопления.
-                    let png = encode_png(&rgba, width, height)?;
-                    match events.try_send(Event::Frame(Frame { width, height, png })) {
-                        Ok(()) | Err(TrySendError::Full(_)) => {}
-                        Err(TrySendError::Disconnected(_)) => return Ok(()),
+                    // Ограничиваем частоту PNG-кодирования, чтобы обновления
+                    // курсора не заставляли GPUI постоянно загружать картинки.
+                    let remaining =
+                        Duration::from_millis(33).saturating_sub(last_publish.elapsed());
+                    if !remaining.is_zero() {
+                        thread::sleep(remaining);
                     }
+                    let png = encode_png(&rgba, width, height)?;
+                    publish(events, Event::Frame(Frame { width, height, png }));
+                    last_publish = Instant::now();
                 }
                 request_frame(&mut stream, width, height, true)?;
             }
@@ -306,6 +327,31 @@ mod tests {
     fn rejects_too_large_frame() {
         assert!(check_dimensions(4000, 3000).is_err());
     }
+    #[test]
+    fn requests_little_endian_bgrx() {
+        assert_eq!(&BGRX_PIXEL_FORMAT[..4], &[0, 0, 0, 0]);
+        assert_eq!(&BGRX_PIXEL_FORMAT[4..8], &[32, 24, 0, 1]);
+        assert_eq!(&BGRX_PIXEL_FORMAT[14..17], &[16, 8, 0]);
+        assert_eq!(BGRX_PIXEL_FORMAT.len(), 20);
+    }
+
+    #[test]
+    fn converts_primary_colors_and_white() {
+        assert_eq!(bgrx_to_rgba(&[0, 0, 255, 0]), [255, 0, 0, 255]);
+        assert_eq!(bgrx_to_rgba(&[0, 255, 0, 0]), [0, 255, 0, 255]);
+        assert_eq!(bgrx_to_rgba(&[255, 0, 0, 0]), [0, 0, 255, 255]);
+        assert_eq!(bgrx_to_rgba(&[255, 255, 255, 0]), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn latest_event_replaces_stale_frame() {
+        let slot = Mutex::new(None);
+        publish(&slot, Event::Disconnected("старое".into()));
+        publish(&slot, Event::Disconnected("новое".into()));
+        let latest = slot.lock().unwrap().take();
+        assert!(matches!(latest, Some(Event::Disconnected(message)) if message == "новое"));
+    }
+
     #[test]
     fn png_encoding_round_trip_signature() {
         let bytes = encode_png(&[255, 0, 0, 255], 1, 1).unwrap();
