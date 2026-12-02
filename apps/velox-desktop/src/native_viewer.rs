@@ -244,8 +244,8 @@ impl Render for NativeViewer {
                     }))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
-                            viewer.focus.focus(window, cx);
+                        cx.listener(|viewer, event: &MouseDownEvent, window, _| {
+                            viewer.focus.focus(window);
                             viewer
                                 .pointer(f32::from(event.position.x), f32::from(event.position.y));
                             viewer.button(event.button, true);
@@ -261,8 +261,8 @@ impl Render for NativeViewer {
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
-                            viewer.focus.focus(window, cx);
+                        cx.listener(|viewer, event: &MouseDownEvent, window, _| {
+                            viewer.focus.focus(window);
                             viewer
                                 .pointer(f32::from(event.position.x), f32::from(event.position.y));
                             viewer.button(event.button, true);
