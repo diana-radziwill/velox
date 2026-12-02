@@ -178,8 +178,8 @@ impl QmpClient {
 mod tests {
     use super::*;
     use std::io::{BufRead, Write};
-    use std::os::unix::net::{UnixListener, UnixStream};
     use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::thread;
 
     /// Приватный каталог тестового Unix-сокета.
@@ -187,8 +187,7 @@ mod tests {
 
     impl TestSocketDir {
         fn new() -> Self {
-            static NEXT: std::sync::atomic::AtomicU64 =
-                std::sync::atomic::AtomicU64::new(0);
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let root = std::env::temp_dir();
             for _ in 0..100 {
                 let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -259,7 +258,10 @@ mod tests {
             .unwrap();
         });
         let mut client = QmpClient::connect_unix(&dir.socket(), Duration::from_secs(3)).unwrap();
-        assert_eq!(client.execute("query-status", None).unwrap()["status"], "running");
+        assert_eq!(
+            client.execute("query-status", None).unwrap()["status"],
+            "running"
+        );
         assert_eq!(client.drain_events()[0]["event"], "STOP");
         server.join().unwrap();
     }

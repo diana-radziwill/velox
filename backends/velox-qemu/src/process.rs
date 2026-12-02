@@ -5,12 +5,12 @@
 use crate::{QemuCommand, QmpClient, QmpError};
 use serde_json::Value;
 use std::fmt;
-use std::io;
 use std::fs::{self, DirBuilder};
+use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -129,8 +129,20 @@ impl QemuProcess {
         startup_timeout: Duration,
     ) -> Result<Self, ProcessError> {
         let args = [
-            "-machine", "q35", "-accel", "kvm", "-cpu", "host", "-smp", "1",
-            "-m", "256", "-nodefaults", "-display", "none", "-S",
+            "-machine",
+            "q35",
+            "-accel",
+            "kvm",
+            "-cpu",
+            "host",
+            "-smp",
+            "1",
+            "-m",
+            "256",
+            "-nodefaults",
+            "-display",
+            "none",
+            "-S",
         ];
         Self::spawn_with_qmp(executable, &args, startup_timeout)
     }
