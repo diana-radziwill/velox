@@ -272,7 +272,9 @@ fn read_frames_with_size(
                     publish(events, Event::Frame(Frame { width, height, png }));
                     last_publish = Instant::now();
                 }
-                let mut output = writer.lock().map_err(|_| protocol_error("RFB writer недоступен"))?;
+                let mut output = writer
+                    .lock()
+                    .map_err(|_| protocol_error("RFB writer недоступен"))?;
                 request_frame(&mut output, width, height, true)?;
             }
             2 => {} // Bell
