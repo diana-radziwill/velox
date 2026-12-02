@@ -267,10 +267,10 @@ impl Store {
                     if other_id == id {
                         continue;
                     }
-                    if let Some(other) = &saved.media {
-                        if other.disk == media.disk || other.ovmf_vars == media.ovmf_vars {
-                            return json!({"ok": false, "error": "диск или UEFI VARS уже назначен другой ВМ"});
-                        }
+                    if let Some(other) = &saved.media
+                        && (other.disk == media.disk || other.ovmf_vars == media.ovmf_vars)
+                    {
+                        return json!({"ok": false, "error": "диск или UEFI VARS уже назначен другой ВМ"});
                     }
                 }
                 let previous = self
