@@ -10,10 +10,11 @@ mod ipc;
 
 use gpui::{
     App, Application, Bounds, Context, IntoElement, Render, Window, WindowBounds, WindowOptions,
-    div, prelude::*, px, rgb, size,
+    div, prelude::*, px, rgb, size, Timer,
 };
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// Палитра первой версии интерфейса.
 const BACKGROUND: u32 = 0x10141d;
@@ -24,75 +25,146 @@ const MUTED: u32 = 0x9aa9bd;
 const ACCENT: u32 = 0x6da5ff;
 const DANGER: u32 = 0xc6535a;
 
+/// Открывает внешний Viewer в фоновом потоке.
+fn launch_viewer(id: &str) -> Result<(), String> {
+    let socket = ipc::viewer_socket(id)?;
+    if !Path::new(&socket).is_absolute() {
+        return Err("Демон вернул относительный SPICE-сокет".into());
+    }
+    Command::new("remote-viewer")
+        .arg(format!("spice+unix://{socket}"))
+        .stdin(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("Не удалось открыть remote-viewer: {error}"))?;
+    Ok(())
+}
+
 /// Модель окна менеджера виртуальных машин.
 struct Desktop {
     machines: Vec<ipc::Machine>,
     selected: Option<String>,
     message: String,
-    /// ID виртуальной машины, для которой пользователь подтвердит опасное действие.
+    /// ID ВМ, для которой пользователь подтвердит опасную остановку.
     pending_force_stop: Option<String>,
+    /// Запрещаем параллельные команды управления.
+    action_busy: bool,
+    /// Не создаём новые запросы списка, пока предыдущий ещё выполняется.
+    refreshing: bool,
 }
 
 impl Desktop {
-    /// Загружает начальное состояние, сохраняя ошибку подключения в интерфейсе.
-    fn new() -> Self {
-        let mut desktop = Self {
+    /// Создаёт окно, инициирует асинхронную загрузку и автообновление раз в 2 секунды.
+    fn new(cx: &mut Context<Self>) -> Self {
+        let desktop = Self {
             machines: Vec::new(),
             selected: None,
-            message: String::new(),
+            message: "Подключение к Velox Daemon…".into(),
             pending_force_stop: None,
+            action_busy: false,
+            refreshing: false,
         };
-        desktop.refresh();
+        // Инициализируем после создания Entity: обновление через weak handle
+        // не блокирует поток GPUI.
+        cx.spawn(async move |this, cx| {
+            if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                return;
+            }
+            loop {
+                Timer::after(Duration::from_secs(2)).await;
+                if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         desktop
     }
 
-    /// Получает список ВМ и их статусы через Unix IPC демона.
-    fn refresh(&mut self) {
-        match ipc::list() {
-            Ok(machines) => {
-                self.message = format!("Подключено к Velox Daemon · {} ВМ", machines.len());
-                if !self
-                    .selected
-                    .as_ref()
-                    .is_some_and(|id| machines.iter().any(|vm| &vm.id == id))
-                {
-                    self.selected = machines.first().map(|vm| vm.id.clone());
-                }
-                if self.pending_force_stop.as_ref().is_some_and(|id| {
-                    !machines
-                        .iter()
-                        .any(|vm| &vm.id == id && vm.state != "stopped")
-                }) {
-                    self.pending_force_stop = None;
-                }
-                self.machines = machines;
-            }
-            Err(error) => {
-                self.message = error;
-                self.machines.clear();
-                self.selected = None;
-                self.pending_force_stop = None;
-            }
+    /// Отправляет единственный запрос обновления на background executor.
+    ///
+    /// Если предыдущее обновление или команда ещё выполняются, запрос
+    /// пропускается, чтобы медленный демон не создавал очередь запросов.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing || self.action_busy {
+            return;
         }
+        self.refreshing = true;
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async { ipc::list() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.refreshing = false;
+                // Команда могла начаться, пока список загружался:
+                // старый снимок нельзя накладывать поверх её результата.
+                if this.action_busy {
+                    return;
+                }
+                match result {
+                    Ok(machines) => {
+                        if !this
+                            .selected
+                            .as_ref()
+                            .is_some_and(|id| machines.iter().any(|vm| &vm.id == id))
+                        {
+                            this.selected = machines.first().map(|vm| vm.id.clone());
+                        }
+                        if this.pending_force_stop.as_ref().is_some_and(|id| {
+                            !machines
+                                .iter()
+                                .any(|vm| &vm.id == id && vm.state != "stopped")
+                        }) {
+                            this.pending_force_stop = None;
+                        }
+                        if this.pending_force_stop.is_none() {
+                            this.message =
+                                format!("Подключено к Velox Daemon · {} ВМ", machines.len());
+                        }
+                        this.machines = machines;
+                    }
+                    Err(error) => {
+                        this.message = error;
+                        // Сохраняем видимый список для диагностики, но не
+                        // разрешаем аварийное действие по устаревшему статусу.
+                        this.pending_force_stop = None;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    /// Выполняет одно действие для выбранной виртуальной машины.
-    fn action(&mut self, command: &'static str) {
+    /// Исполняет IPC-запрос в фоне и обновляет список после ответа.
+    fn action(&mut self, command: &'static str, cx: &mut Context<Self>) {
+        if self.action_busy {
+            return;
+        }
         let Some(id) = self.selected.clone() else {
             self.message = "Выбери виртуальную машину".into();
             return;
         };
-        match ipc::request(command, Some(&id)) {
-            Ok(_) => self.refresh(),
-            Err(error) => self.message = format!("{id}: {error}"),
-        }
+        self.action_busy = true;
+        self.message = format!("Выполняется {command} для {id}…");
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { ipc::request(command, Some(&id)) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                match result {
+                    Ok(_) => this.refresh(cx),
+                    Err(error) => this.message = format!("Ошибка: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    /// Первый клик показывает подтверждение, второй завершает ВМ.
-    ///
-    /// Повторное нажатие действует только на ту же выбранную ВМ; смена
-    /// выбора сбрасывает подтверждение. Это защитит от случайного клика.
-    fn request_force_stop(&mut self) {
+    /// Первый клик предупреждает, второй выполняет опасную операцию.
+    fn request_force_stop(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy || self.refreshing {
+            return;
+        }
         let Some(id) = self.selected.clone() else {
             self.message = "Выбери виртуальную машину".into();
             return;
@@ -101,19 +173,19 @@ impl Desktop {
             .machines
             .iter()
             .find(|vm| vm.id == id)
-            .is_none_or(|vm| vm.state == "stopped");
+            .is_none_or(|vm| vm.state == "stopped" || vm.state == "unavailable");
         if is_stopped {
             self.pending_force_stop = None;
-            self.message = "Виртуальная машина уже остановлена".into();
+            self.message = "Виртуальная машина не запущена или её статус недоступен".into();
             return;
         }
         if self.pending_force_stop.as_deref() == Some(id.as_str()) {
             self.pending_force_stop = None;
-            self.action("vm-force-stop");
+            self.action("vm-force-stop", cx);
         } else {
             self.pending_force_stop = Some(id.clone());
             self.message = format!(
-                "ВНИМАНИЕ: аварийная остановка {id} может повредить данные. Нажми красную кнопку повторно для подтверждения."
+                "ВНИМАНИЕ: аварийная остановка {id} может повредить данные. Повторно нажми красную кнопку для подтверждения."
             );
         }
     }
@@ -124,28 +196,29 @@ impl Desktop {
         self.message = "Принудительная остановка отменена".into();
     }
 
-    /// Открывает внешний SPICE-клиент без изменения жизненного цикла гостя.
-    fn open_viewer(&mut self) {
-        let Some(id) = self.selected.as_deref() else {
+    /// Получает путь SPICE и запускает Viewer в фоновом потоке.
+    fn open_viewer(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy {
+            return;
+        }
+        let Some(id) = self.selected.clone() else {
             self.message = "Выбери виртуальную машину".into();
             return;
         };
-        let result = (|| {
-            let socket = ipc::viewer_socket(id)?;
-            if !Path::new(&socket).is_absolute() {
-                return Err("Демон вернул относительный SPICE-сокет".to_owned());
-            }
-            Command::new("remote-viewer")
-                .arg(format!("spice+unix://{socket}"))
-                .stdin(Stdio::null())
-                .spawn()
-                .map_err(|error| format!("Не удалось открыть remote-viewer: {error}"))?;
-            Ok::<(), String>(())
-        })();
-        self.message = match result {
-            Ok(()) => format!("Открываю Viewer: {id}"),
-            Err(error) => error,
-        };
+        self.action_busy = true;
+        self.message = format!("Открываю Viewer: {id}…");
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { launch_viewer(&id) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                this.message = match result {
+                    Ok(()) => "Viewer запущен".into(),
+                    Err(error) => error,
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Создаёт интерактивную кнопку управления.
@@ -167,7 +240,7 @@ impl Desktop {
             .hover(|style| style.bg(rgb(0x29354a)))
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.action(command);
+                this.action(command, cx);
                 cx.notify();
             }))
     }
@@ -222,7 +295,7 @@ impl Render for Desktop {
                             .cursor_pointer()
                             .child("Обновить")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh();
+                                this.refresh(cx);
                                 cx.notify();
                             })),
                     ),
@@ -337,7 +410,7 @@ impl Render for Desktop {
                                                 },
                                             )
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.request_force_stop();
+                                                this.request_force_stop(cx);
                                                 cx.notify();
                                             })),
                                     )
@@ -374,7 +447,7 @@ impl Render for Desktop {
                                     .cursor_pointer()
                                     .child("Открыть экран Windows")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_viewer();
+                                        this.open_viewer(cx);
                                         cx.notify();
                                     })),
                             )
@@ -408,7 +481,7 @@ fn main() {
                 app_id: Some("velox-desktop".into()),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| Desktop::new()),
+            |_, cx| cx.new(Desktop::new),
         ) {
             eprintln!("Не удалось открыть окно Velox: {error}");
         }
