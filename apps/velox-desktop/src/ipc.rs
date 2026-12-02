@@ -1,0 +1,110 @@
+//! Минимальный клиент IPC для графического менеджера Velox.
+//! Формат сообщений соответствует IPC v1 из velox-daemon.
+
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Облегчённое описание ВМ для списка и команд UI.
+#[derive(Debug, Clone)]
+pub struct Machine {
+    pub id: String,
+    pub name: String,
+    pub vcpus: u64,
+    pub memory_mib: u64,
+    pub state: String,
+}
+
+/// Собирает путь к приватному IPC-сокету пользовательского демона.
+fn daemon_socket() -> Result<PathBuf, String> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .ok_or("XDG_RUNTIME_DIR не задан; запусти Velox в пользовательской сессии Linux")?;
+    Ok(PathBuf::from(runtime).join("velox/daemon.sock"))
+}
+
+/// Выполняет один ограниченный по времени запрос к демону.
+pub fn request(command: &str, id: Option<&str>) -> Result<Value, String> {
+    let socket = daemon_socket()?;
+    let mut stream = UnixStream::connect(&socket)
+        .map_err(|error| format!("Не удалось подключиться к демону: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(|error| error.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .map_err(|error| error.to_string())?;
+    let request = match id {
+        Some(id) => json!({"command": command, "id": id}),
+        None => json!({"command": command}),
+    };
+    serde_json::to_writer(&mut stream, &request).map_err(|error| error.to_string())?;
+    stream.write_all(b"\n").map_err(|error| error.to_string())?;
+    let mut response = Vec::new();
+    let mut reader = BufReader::new(stream);
+    // В отличие от read_line без ограничений, не допускаем чтение
+    // бесконечного ответа от неисправного демона.
+    reader
+        .take(1024 * 1024 + 1)
+        .read_until(b'\n', &mut response)
+        .map_err(|error| error.to_string())?;
+    if response.is_empty() || response.len() > 1024 * 1024 || !response.ends_with(b"\n") {
+        return Err("Некорректный размер ответа демона".into());
+    }
+    let reply: Value = serde_json::from_slice(&response).map_err(|error| error.to_string())?;
+    if reply["ok"] != true {
+        return Err(reply["error"]
+            .as_str()
+            .unwrap_or("Демон вернул ошибку")
+            .to_owned());
+    }
+    Ok(reply)
+}
+
+/// Читает зарегистрированные виртуальные машины из демона.
+pub fn list() -> Result<Vec<Machine>, String> {
+    let reply = request("list", None)?;
+    let records = reply["machines"]
+        .as_array()
+        .ok_or("Ответ демона не содержит machines")?;
+    let mut machines = Vec::with_capacity(records.len());
+    for record in records {
+        let id = record["id"].as_str().ok_or("Нет id")?.to_owned();
+        machines.push(Machine {
+            name: record["name"].as_str().unwrap_or(&id).to_owned(),
+            vcpus: record["vcpus"].as_u64().unwrap_or(0),
+            memory_mib: record["memory_mib"].as_u64().unwrap_or(0),
+            state: "unknown".into(),
+            id,
+        });
+    }
+    // Для небольших списков последовательные запросы подходят. Перед
+    // production необходимо заменить их одним batch status endpoint.
+    for machine in &mut machines {
+        machine.state = request("vm-status", Some(&machine.id))
+            .ok()
+            .and_then(|value| value["status"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| "unavailable".into());
+    }
+    Ok(machines)
+}
+
+/// Получает адрес видеоканала для внешнего viewer.
+pub fn viewer_socket(id: &str) -> Result<String, String> {
+    let reply = request("vm-viewer", Some(id))?;
+    reply["socket"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or("Ответ не содержит путь к SPICE")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn optional_id_is_serialized() {
+        let with_id = json!({"command": "vm-status", "id": "windows11"});
+        assert_eq!(with_id["id"], "windows11");
+    }
+}

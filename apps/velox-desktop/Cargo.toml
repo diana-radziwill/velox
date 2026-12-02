@@ -1,0 +1,17 @@
+[package]
+name = "velox-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.90"
+
+# Отдельный workspace на этапе прототипа GPUI, чтобы не изменять
+# основной Cargo.lock гипервизора до подтверждения графической сборки.
+[workspace]
+
+[dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["wayland", "x11"] }
+serde_json = "1.0"
+
+[profile.dev]
+debug = 1

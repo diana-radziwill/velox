@@ -1,5 +1,7 @@
 [workspace]
 resolver = "3"
+# Пробный GPUI Desktop имеет собственный workspace и lockfile.
+exclude = ["apps/velox-desktop"]
 members = [
     "apps/velox-cli",
     "apps/velox-daemon",

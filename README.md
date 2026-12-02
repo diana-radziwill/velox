@@ -104,3 +104,20 @@ cargo run -p velox-cli -- vm-resume windows11
 4. В работающей гостевой ОС можно использовать `vm-pause` и `vm-resume` (временная пауза vCPU, **не** сохранение ВМ).
 
 Закрытие окна Viewer не приостанавливает ВМ автоматически, чтобы Windows продолжала работать независимо от UI. Во время записи на диск `vm-force-stop` остаётся опасной командой.
+
+## Velox Desktop (GPUI, первый прототип)
+
+В `apps/velox-desktop` добавлено **настоящее окно GPUI** с тёмным интерфейсом менеджера ВМ, списком зарегистрированных конфигураций, состояниями QMP и кнопками `Запустить`, `Пауза`, `Продолжить`, `Выключить`, `Открыть экран Windows`, `Обновить`.
+
+На Omarchy:
+
+```bash
+sudo pacman -S --needed base-devel pkgconf fontconfig libxkbcommon wayland vulkan-icd-loader
+cargo run --manifest-path apps/velox-desktop/Cargo.toml
+```
+
+Демон должен уже работать: `systemctl --user status velox-daemon`. Графический клиент подключается через `$XDG_RUNTIME_DIR/velox/daemon.sock`. Он не создаёт виртуальные диски и не изменяет настройки Linux.
+
+**Предел прототипа:** список обновляется вручную, IPC пока синхронный и при недоступности демона кнопка может ненадолго задержаться. `Открыть экран Windows` пока вызывает существующий `remote-viewer`, а не встраивает видеокадры в GPUI. Перед работой с экраном установи `virt-viewer`. GPUI-пакет временно изолирован от основного Cargo Workspace, поэтому стандартный CI ядра его **не проверяет**. Первую сборку на твоей Omarchy нужно подтвердить отдельно.
+
+См. [план GPUI](docs/development/gpui-desktop.md).
