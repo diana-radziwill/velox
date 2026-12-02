@@ -1,14 +1,19 @@
 //! Бэкенд QEMU: построение аргументов и взаимодействие по QMP.
 //!
-//! Временный headless smoke-тест QEMU реализован; запуск Windows ещё не поддерживается.
+//! Целевая система — Linux; Windows поддерживается как гостевая ОС.
+
+#[cfg(not(target_os = "linux"))]
+compile_error!("Velox QEMU backend поддерживает только Linux-хост");
 
 mod disk;
+mod host;
 mod process;
 mod qmp;
 mod security;
 mod windows;
 
 pub use disk::{DiskError, create_qcow2};
+pub use host::{HostCheck, HostReport, probe_host};
 pub use process::{ProcessError, QemuProcess};
 pub use qmp::{QmpClient, QmpError};
 pub use security::{TpmEmulator, WindowsSecurity, apply_windows_security};
@@ -23,8 +28,6 @@ use velox_domain::VmConfig;
 pub enum Accelerator {
     /// Linux KVM.
     Kvm,
-    /// Windows Hypervisor Platform.
-    Whpx,
     /// Программная эмуляция.
     Tcg,
 }
@@ -35,7 +38,6 @@ impl Accelerator {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Kvm => "kvm",
-            Self::Whpx => "whpx",
             Self::Tcg => "tcg",
         }
     }
@@ -104,9 +106,9 @@ mod tests {
     }
 
     #[test]
-    fn selects_windows_development_accelerator() {
-        let command = build_command(&config(), Accelerator::Whpx).unwrap();
-        assert_eq!(command.args[3], OsString::from("whpx"));
+    fn supports_tcg_for_diagnostics() {
+        let command = build_command(&config(), Accelerator::Tcg).unwrap();
+        assert_eq!(command.args[3], OsString::from("tcg"));
     }
 
     #[test]

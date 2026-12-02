@@ -1,79 +1,46 @@
-# Подготовка Windows-профиля (первый этап)
+# Экспериментальный Windows-гость на Linux
 
-Данный этап предназначен для подготовки файлов и проверки параметров запуска QEMU. **Velox пока не запускает установщик Windows 11 автоматически.** Для полноценной Windows 11 нужны TPM 2.0, корректно настроенный Secure Boot и подходящая версия/пара OVMF.
+Windows 11 — основная гостевая ОС Velox. **Windows как хост не поддерживается.** Команды ниже предназначены для Arch Linux/Omarchy. Официальная установка Windows 11 требует TPM 2.0, Secure Boot и поддерживаемую аппаратную конфигурацию; Velox пока не автоматизировал их настройку.
 
-## Команды Windows PowerShell
+## Подготовка носителей
 
-Подготовьте официальный ISO Windows, QEMU с `qemu-img.exe` и согласованную пару образов OVMF_CODE / OVMF_VARS. OVMF_CODE и OVMF_VARS должны относиться к одной сборке и иметь совместимый размер.
+Установи необходимые инструменты:
 
-```powershell
-git pull origin main
-cargo run -p velox-cli -- disk-create "C:\Program Files\qemu\qemu-img.exe" "D:\VMs\Windows\system.qcow2" 80
-cargo run -p velox-cli -- uefi-vars-init "D:\Firmware\OVMF_VARS.fd" "D:\VMs\Windows\OVMF_VARS.fd"
-cargo run -p velox-cli -- windows-plan "D:\VMs\Windows\system.qcow2" "D:\ISO\Windows.iso" "D:\Firmware\OVMF_CODE.fd" "D:\VMs\Windows\OVMF_VARS.fd"
+```bash
+sudo pacman -S --needed qemu-desktop qemu-img edk2-ovmf swtpm
+cargo run -p velox-cli -- host-check
 ```
 
-Пути выше — **примеры**: сначала создайте папки и используйте реальные файлы. `disk-create` не должен перезаписывать существующий диск. `uefi-vars-init` использует create_new, сохраняя существующий файл NVRAM. Повторный вызов этих команд на том же пути возвращает ошибку.
+Создание диска и персональной копии UEFI NVRAM:
 
-Команда `windows-plan` проверяет наличие всех четырёх файлов и печатает раздельные аргументы QEMU. Не запускает QEMU, не изменяет данные на диске и не импортирует файлы в реестр ВМ.
-
-## Профиль оборудования
-
-- Q35 с KVM на Linux или WHPX на Windows
-- SATA/AHCI-контроллер и QCOW2-диск без дополнительных драйверов хранения
-- Установочный ISO как SATA CD-ROM
-- Раздельные OVMF_CODE (только чтение) и OVMF_VARS (записываемая копия)
-- Стандартный VGA, USB XHCI и USB tablet
-- Пользовательская NAT-сеть с устройством e1000
-
-Это промежуточный профиль: **без vTPM 2.0, Secure Boot и VirtIO**. Windows 11 может отказать в официальной установке, это не ошибка системы. Также QEMU/OVMF должны иметь совместимые версии и драйверы/бэкенд вывода. Будущий менеджер будет проверять доступность устройств и драйверов до запуска.
-
-### Ограничения
-
-Запуск `qemu-img` выполняется без оболочки. Создание QCOW2 сначала проверяет существование целевого файла, но эта проверка не является атомарной защитой от другого процесса, который одновременно создаёт файл с тем же именем. Не запускайте параллельные операции с одним путём. В будущем выделим создание дисков в безопасный менеджер хранения.
-
-## Экспериментальная загрузка и безопасная проверка
-
-Новые команды:
-
-```powershell
-cargo run -p velox-cli -- windows-boot "C:\Program Files\qemu\qemu-system-x86_64.exe" "D:\VMs\Windows\system.qcow2" "D:\ISO\Windows.iso" "D:\Firmware\OVMF_CODE.fd" "D:\VMs\Windows\OVMF_VARS.fd"
+```bash
+mkdir -p "$HOME/VMs/Windows11"
+cargo run -p velox-cli -- disk-create qemu-img "$HOME/VMs/Windows11/system.qcow2" 80
+cargo run -p velox-cli -- uefi-vars-init /usr/share/edk2/x64/OVMF_VARS.4m.fd "$HOME/VMs/Windows11/OVMF_VARS.fd"
 ```
 
-Команда запускает настоящее графическое окно QEMU с SATA и UEFI. Она работает без TPM 2.0, поэтому **не является готовой официальной установкой Windows 11**. На Windows по умолчанию используется WHPX: если Windows Hypervisor Platform выключена либо QEMU собран без WHPX, запуск завершится ошибкой. Для диагностического запуска добавь `--tcg` последним аргументом, чтобы применить программную эмуляцию; она будет значительно медленнее. Например: `cargo run -p velox-cli -- windows-boot ... --tcg`. Никакие настройки Windows для этого не нужны. Выбирай только собственные тестовые диски. Потеря CLI может прервать гостевую ОС.
+Проверь действительные пути через `pacman -Ql edk2-ovmf`. CODE и VARS должны принадлежать одной совместимой сборке. Команды не перезаписывают существующие файлы.
 
-Нажатие Enter в консоли отправляет ACPI `system_powerdown`; при отсутствии реакции в течение 60 секунд Velox аварийно завершает процесс. Это временное поведение, не предназначенное для важных данных. Изменение гостевых дисков и установка ОС выполняются на собственный риск.
+## Запуск тестового гостя с KVM
 
-## Подготовка защищённого профиля
-
-На Linux можно подготовить внешний `swtpm` с TPM 2.0 и постоянным индивидуальным состоянием гостя, затем использовать путь к уже созданному Unix domain socket:
-
-```sh
-cargo run -p velox-cli -- windows-secure-plan system.qcow2 windows.iso OVMF_CODE.secboot.fd OVMF_VARS.ms.fd /run/user/1000/velox-tpm.sock
+```bash
+cargo run -p velox-cli -- windows-boot \
+  qemu-system-x86_64 \
+  "$HOME/VMs/Windows11/system.qcow2" \
+  "$HOME/Downloads/Windows11.iso" \
+  /usr/share/edk2/x64/OVMF_CODE.4m.fd \
+  "$HOME/VMs/Windows11/OVMF_VARS.fd" \
+  --memory-mib 6144
 ```
 
-Для защищённого профиля Velox добавляет Q35 с SMM, secure pflash, `-chardev socket`, `-tpmdev emulator` и `-device tpm-tis`. Это соответствует схемам запуска QEMU и OVMF, но **само по себе не гарантирует Secure Boot**: нужна согласованная сборка OVMF и заранее зарегистрированные ключи Microsoft. Состояние TPM должно сохраняться между запусками; Velox пока не запускает и не обслуживает swtpm.
+Укажи реальный ISO Windows. Velox выбирает `-accel kvm` и `-cpu host` на Linux; для диагностики можно явно указать `--tcg`, но он значительно медленнее. Настройка гостевой RAM возможна в диапазоне от 4096 до 65536 МиБ.
 
-При наличии уже запущенного `swtpm` и подходящей прошивки можно использовать `windows-boot` с дополнительным последним аргументом пути к сокету. На Windows поддержка этого Unix-socket профиля пока не реализована: не пытайся подставить Windows Named Pipe.
+Экспериментальный CLI остаётся владельцем QEMU-процесса и при закрытии может завершить его принудительно. Не используй важные виртуальные диски.
 
-Следующие шаги — управляемый swtpm service, проверка firmware descriptors, постоянный реестр ВМ, корректное выключение и интеграционные тесты реальной загрузки.
+## TPM и Secure Boot
 
-## Циклическая перезагрузка после запуска BOOTX64.EFI
+`windows-secure-plan` создаёт параметры QEMU для внешнего `swtpm` через Unix socket, но не запускает эмулятор TPM и не проверяет прошивку или ключи Secure Boot. На Arch прошивки OVMF могут поставляться без зарегистрированных ключей Microsoft. Нельзя считать такой план готовой установкой Windows 11.
 
-При некоторых версиях Windows 11 (24H2+) стандартный CPU QEMU может не предоставлять SSE4.2/POPCNT. Генератор профиля явно задаёт `-cpu max` для TCG/WHPX и `-cpu host` для KVM. Если загрузчик Windows снова показывает `Press any key to boot from CD or DVD`, попробуйте обновить Velox и повторить запуск через `--tcg`. При сохранении проблемы проверить ISO и конфигурацию CPU, не пересоздавая виртуальный диск.
+## Следующие задачи
 
-## Настройка RAM
-
-Velox теперь выделяет тестовой ВМ 6144 МиБ по умолчанию. Для более экономичного теста, после завершения работы гостевой ОС, добавь к `windows-boot` флаг `--memory-mib 4096` (4 ГиБ — официальный минимум для Windows 11). Например:
-
-```powershell
-cargo run -p velox-cli -- windows-boot \`
-  "C:\\Program Files\\qemu\\qemu-system-x86_64.exe" \`
-  "D:\\VMs\\Windows\\system.qcow2" \`
-  "D:\\ISO\\Windows11.iso" \`
-  "C:\\Program Files\\qemu\\share\\edk2-x86_64-code.fd" \`
-  "D:\\VMs\\Windows\\OVMF_VARS.fd" \`
-  --tcg --memory-mib 4096
-```
-
-Допустимы значения от 4096 до 65536 МиБ. Параметр управляет гостевой RAM; фактическая память процесса QEMU выше. Не изменяй конфигурацию в середине установки: сначала штатно заверши работу ВМ, затем перезапусти с новым значением.
+Автоматическое обнаружение и согласование OVMF, управление `swtpm`, правильное завершение гостя, приватный QMP Unix Socket, интеграция с Wayland/Hyprland и GPUI.

@@ -119,7 +119,7 @@ pub fn build_windows_command(
 /// Выбирает модель CPU с инструкциями для современных версий Windows.
 fn cpu_model(accelerator: Accelerator) -> &'static str {
     match accelerator {
-        Accelerator::Tcg | Accelerator::Whpx => "max",
+        Accelerator::Tcg => "max",
         Accelerator::Kvm => "host",
     }
 }

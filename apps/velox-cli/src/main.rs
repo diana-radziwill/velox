@@ -1,4 +1,7 @@
-//! CLI раннего прототипа Velox; не запускает гипервизор.
+//! CLI Velox для Linux: диагностика, конфигурация и экспериментальный QEMU.
+
+#[cfg(not(target_os = "linux"))]
+compile_error!("Velox CLI поддерживает только Linux-хост");
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -10,7 +13,7 @@ use velox_domain::{GuestOs, VmConfig, VmId, VmState};
 use velox_qemu::{
     Accelerator, QemuProcess, QmpClient, TpmEmulator, WindowsMedia, WindowsSecurity,
     apply_windows_security, build_command, build_windows_command, create_qcow2,
-    initialize_uefi_vars,
+    initialize_uefi_vars, probe_host, HostCheck,
 };
 
 /// Возвращает пример конфигурации для проверки ранних компонентов.
@@ -28,6 +31,7 @@ fn demo_config() -> VmConfig {
 fn print_help() {
     println!("Velox — прототип ядра без запуска ВМ");
     println!("  help                         Справка");
+    println!("  host-check                   Проверка KVM, QEMU и OVMF на Linux");
     println!("  demo                         Проверка реестра и жизненного цикла");
     println!("  plan                         Пример аргументов QEMU (не выполняются)");
     println!("  qmp-status 127.0.0.1:4444    Запрос состояния уже запущенного QEMU");
@@ -39,6 +43,27 @@ fn print_help() {
     println!(
         "  windows-boot <qemu> <disk> <iso> <code> <vars> [tpm-socket] [--tcg] [--memory-mib N]"
     );
+}
+
+/// Выводит результат одной системной проверки.
+fn print_host_check(name: &str, check: &HostCheck) {
+    match check {
+        HostCheck::Available(details) => println!("[OK] {name}: {details}"),
+        HostCheck::Unavailable(details) => println!("[--] {name}: {details}"),
+    }
+}
+
+/// Проверяет готовность Linux-хоста без повышения привилегий.
+fn run_host_check() -> Result<(), String> {
+    let report = probe_host();
+    print_host_check("KVM", &report.kvm);
+    print_host_check("QEMU", &report.qemu);
+    print_host_check("qemu-img", &report.qemu_img);
+    print_host_check("OVMF", &report.firmware);
+    if !report.kvm.is_available() || !report.qemu.is_available() {
+        return Err("недостаточно возможностей для запуска QEMU/KVM".into());
+    }
+    Ok(())
 }
 
 /// Демонстрирует реестр и допустимые переходы состояний.
@@ -67,11 +92,7 @@ fn run_demo() -> Result<(), String> {
 
 /// Демонстрирует построение массива аргументов QEMU.
 fn run_plan() -> Result<(), String> {
-    let accelerator = if cfg!(windows) {
-        Accelerator::Whpx
-    } else {
-        Accelerator::Kvm
-    };
+    let accelerator = Accelerator::Kvm;
     let command =
         build_command(&demo_config(), accelerator).map_err(|errors| format!("{errors:?}"))?;
     println!("Исполняемый файл: {:?}", command.executable);
@@ -161,11 +182,7 @@ fn run_windows_plan(mut args: impl Iterator<Item = String>) -> Result<(), String
 
 /// Возвращает основной ускоритель текущего хоста, не проверяя его наличие.
 fn default_accelerator() -> Accelerator {
-    if cfg!(windows) {
-        Accelerator::Whpx
-    } else {
-        Accelerator::Kvm
-    }
+    Accelerator::Kvm
 }
 
 /// Стандартная память для экспериментального профиля Windows: 6 ГиБ.
@@ -334,6 +351,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         Some("demo") => run_demo(),
+        Some("host-check") => run_host_check(),
         Some("plan") => run_plan(),
         Some("qmp-status") => run_qmp_status(args.next()),
         Some("qemu-smoke") => run_qemu_smoke(args.next()),
