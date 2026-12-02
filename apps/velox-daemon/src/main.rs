@@ -220,7 +220,7 @@ impl Store {
         match request["command"].as_str() {
             Some("ping") => json!({"ok": true, "version": 1}),
             Some("list") => {
-                let values: Vec<Value> = self.machines.values().map(vm_json).collect();
+                let values: Vec<Value> = self.machines.values().map(saved_json).collect();
                 json!({"ok": true, "machines": values})
             }
             Some("create") => match parse_vm(&request["machine"]) {
