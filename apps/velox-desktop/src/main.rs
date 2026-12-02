@@ -7,6 +7,7 @@
 compile_error!("velox-desktop поддерживает только Linux");
 
 mod ipc;
+mod vm_state;
 
 use gpui::{
     App, Application, Bounds, Context, IntoElement, Render, Timer, Window, WindowBounds,
@@ -48,6 +49,8 @@ struct Desktop {
     pending_force_stop: Option<String>,
     /// Запрещаем параллельные команды управления.
     action_busy: bool,
+    /// Название активной операции для отображения в интерфейсе.
+    active_operation: Option<String>,
     /// Не создаём новые запросы списка, пока предыдущий ещё выполняется.
     refreshing: bool,
 }
@@ -61,6 +64,7 @@ impl Desktop {
             message: "Подключение к Velox Daemon…".into(),
             pending_force_stop: None,
             action_busy: false,
+            active_operation: None,
             refreshing: false,
         };
         // Инициализируем после создания Entity: обновление через weak handle
@@ -142,14 +146,24 @@ impl Desktop {
             self.message = "Выбери виртуальную машину".into();
             return;
         };
+        if !self
+            .machines
+            .iter()
+            .any(|vm| vm.id == id && vm_state::allows(command, &vm.state))
+        {
+            self.message = "Команда недоступна для текущего состояния ВМ".into();
+            return;
+        }
         self.action_busy = true;
-        self.message = format!("Выполняется {command} для {id}…");
+        self.active_operation = Some(format!("Выполняется {command}: {id}"));
+        self.message = format!("Отправлена команда {command} для {id}…");
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move { ipc::request(command, Some(&id)) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
+                this.active_operation = None;
                 match result {
                     Ok(_) => this.refresh(cx),
                     Err(error) => this.message = format!("Ошибка: {error}"),
@@ -169,11 +183,10 @@ impl Desktop {
             self.message = "Выбери виртуальную машину".into();
             return;
         };
-        let is_stopped = self
+        let is_stopped = !self
             .machines
             .iter()
-            .find(|vm| vm.id == id)
-            .is_none_or(|vm| vm.state == "stopped" || vm.state == "unavailable");
+            .any(|vm| vm.id == id && vm_state::allows("vm-force-stop", &vm.state));
         if is_stopped {
             self.pending_force_stop = None;
             self.message = "Виртуальная машина не запущена или её статус недоступен".into();
@@ -205,12 +218,22 @@ impl Desktop {
             self.message = "Выбери виртуальную машину".into();
             return;
         };
+        if !self
+            .machines
+            .iter()
+            .any(|vm| vm.id == id && vm_state::allows("vm-viewer", &vm.state))
+        {
+            self.message = "Viewer недоступен для текущего состояния ВМ".into();
+            return;
+        }
         self.action_busy = true;
+        self.active_operation = Some(format!("Открывается Viewer: {id}"));
         self.message = format!("Открываю Viewer: {id}…");
         cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move { launch_viewer(&id) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
+                this.active_operation = None;
                 this.message = match result {
                     Ok(()) => "Viewer запущен".into(),
                     Err(error) => error,
@@ -225,6 +248,7 @@ impl Desktop {
     fn action_button(
         label: &'static str,
         command: &'static str,
+        enabled: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
@@ -232,17 +256,20 @@ impl Desktop {
             .px_4()
             .py_2()
             .rounded_md()
-            .bg(rgb(SURFACE))
+            .bg(rgb(if enabled { SURFACE } else { BACKGROUND }))
             .border_1()
             .border_color(rgb(STROKE))
-            .text_color(rgb(TEXT))
-            .cursor_pointer()
-            .hover(|style| style.bg(rgb(0x29354a)))
+            .text_color(rgb(if enabled { TEXT } else { MUTED }))
             .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.action(command, cx);
-                cx.notify();
-            }))
+            .when(enabled, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(0x29354a)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.action(command, cx);
+                        cx.notify();
+                    }))
+            })
     }
 }
 
@@ -252,6 +279,14 @@ impl Render for Desktop {
         let selected = self.selected.clone();
         let message = self.message.clone();
         let pending_force_stop = self.pending_force_stop.clone();
+        let busy = self.action_busy;
+        let operation = self.active_operation.clone();
+        let selected_state = self
+            .machines
+            .iter()
+            .find(|vm| Some(&vm.id) == selected.as_ref())
+            .map(|vm| vm.state.clone())
+            .unwrap_or_else(|| "unavailable".into());
         let selected_vm = machines
             .iter()
             .find(|vm| Some(&vm.id) == selected.as_ref())
@@ -330,8 +365,21 @@ impl Render for Desktop {
                                     .gap_2()
                                     .child(
                                         div()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .child(vm.name),
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .w(px(8.))
+                                                    .h(px(8.))
+                                                    .rounded_full()
+                                                    .bg(rgb(vm_state::color(&vm.state))),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .child(vm.name),
+                                            ),
                                     )
                                     .child(
                                         div()
@@ -339,7 +387,7 @@ impl Render for Desktop {
                                             .text_color(rgb(MUTED))
                                             .child(format!(
                                                 "{} · {} vCPU · {} МиБ",
-                                                vm.state, vm.vcpus, vm.memory_mib
+                                                vm_state::label(&vm.state), vm.vcpus, vm.memory_mib
                                             )),
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -371,18 +419,61 @@ impl Render for Desktop {
                                     .text_color(rgb(MUTED))
                                     .child(selected_vm.as_ref().map_or_else(
                                         || "Конфигурации загружаются из velox-daemon".to_owned(),
-                                        |vm| format!("Состояние: {}", vm.state),
+                                        |vm| format!("Состояние: {}", vm_state::label(&vm.state)),
                                     )),
                             )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(MUTED))
+                                    .child(selected_vm.as_ref().map_or_else(
+                                        || "Нет выбранной конфигурации".to_owned(),
+                                        |vm| format!(
+                                            "Ресурсы: {} vCPU · {} ГиБ RAM",
+                                            vm.vcpus,
+                                            vm.memory_mib as f64 / 1024.0
+                                        ),
+                                    )),
+                            )
+                            .when_some(operation, |parent, operation| {
+                                parent.child(
+                                    div()
+                                        .rounded_md()
+                                        .p_3()
+                                        .bg(rgb(0x263957))
+                                        .text_color(rgb(ACCENT))
+                                        .child(format!("● {operation}…")),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex()
                                     .flex_wrap()
                                     .gap_2()
-                                    .child(Self::action_button("Запустить", "vm-start", cx))
-                                    .child(Self::action_button("Пауза", "vm-pause", cx))
-                                    .child(Self::action_button("Продолжить", "vm-resume", cx))
-                                    .child(Self::action_button("Выключить", "vm-shutdown", cx)),
+                                    .child(Self::action_button(
+                                        "Запустить",
+                                        "vm-start",
+                                        !busy && vm_state::allows("vm-start", &selected_state),
+                                        cx,
+                                    ))
+                                    .child(Self::action_button(
+                                        "Пауза",
+                                        "vm-pause",
+                                        !busy && vm_state::allows("vm-pause", &selected_state),
+                                        cx,
+                                    ))
+                                    .child(Self::action_button(
+                                        "Продолжить",
+                                        "vm-resume",
+                                        !busy && vm_state::allows("vm-resume", &selected_state),
+                                        cx,
+                                    ))
+                                    .child(Self::action_button(
+                                        "Выключить",
+                                        "vm-shutdown",
+                                        !busy && vm_state::allows("vm-shutdown", &selected_state),
+                                        cx,
+                                    )),
                             )
                             .child(
                                 div()
@@ -396,10 +487,16 @@ impl Render for Desktop {
                                             .px_4()
                                             .py_2()
                                             .rounded_md()
-                                            .bg(rgb(DANGER))
-                                            .text_color(rgb(0xffffff))
-                                            .cursor_pointer()
-                                            .hover(|style| style.bg(rgb(0xa93c44)))
+                                            .bg(rgb(if !busy && vm_state::allows("vm-force-stop", &selected_state) {
+                                                DANGER
+                                            } else {
+                                                BACKGROUND
+                                            }))
+                                            .text_color(rgb(if !busy && vm_state::allows("vm-force-stop", &selected_state) {
+                                                0xffffff
+                                            } else {
+                                                MUTED
+                                            }))
                                             .child(
                                                 if pending_force_stop.as_ref() == selected.as_ref()
                                                     && selected.is_some()
@@ -409,10 +506,18 @@ impl Render for Desktop {
                                                     "Принудительно выключить"
                                                 },
                                             )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.request_force_stop(cx);
-                                                cx.notify();
-                                            })),
+                                            .when(
+                                                !busy && vm_state::allows("vm-force-stop", &selected_state),
+                                                |button| {
+                                                    button
+                                                        .cursor_pointer()
+                                                        .hover(|style| style.bg(rgb(0xa93c44)))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.request_force_stop(cx);
+                                                            cx.notify();
+                                                        }))
+                                                },
+                                            ),
                                     )
                                     .when(
                                         pending_force_stop.as_ref() == selected.as_ref()
@@ -442,14 +547,28 @@ impl Render for Desktop {
                                     .px_4()
                                     .py_3()
                                     .rounded_md()
-                                    .bg(rgb(ACCENT))
-                                    .text_color(rgb(0x10141d))
-                                    .cursor_pointer()
+                                    .bg(rgb(if !busy && vm_state::allows("vm-viewer", &selected_state) {
+                                        ACCENT
+                                    } else {
+                                        BACKGROUND
+                                    }))
+                                    .text_color(rgb(if !busy && vm_state::allows("vm-viewer", &selected_state) {
+                                        0x10141d
+                                    } else {
+                                        MUTED
+                                    }))
                                     .child("Открыть экран Windows")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_viewer(cx);
-                                        cx.notify();
-                                    })),
+                                    .when(
+                                        !busy && vm_state::allows("vm-viewer", &selected_state),
+                                        |button| {
+                                            button.cursor_pointer().on_click(cx.listener(
+                                                |this, _, _, cx| {
+                                                    this.open_viewer(cx);
+                                                    cx.notify();
+                                                },
+                                            ))
+                                        },
+                                    ),
                             )
                             .child(
                                 div()
