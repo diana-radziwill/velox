@@ -46,7 +46,10 @@ fn private_dir(path: &Path) -> io::Result<()> {
     }
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "небезопасный каталог Velox"));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "небезопасный каталог Velox",
+        ));
     }
     if metadata.permissions().mode() & 0o077 != 0 {
         return Err(io::Error::new(
@@ -71,7 +74,9 @@ fn parse_vm(value: &Value) -> Result<VmConfig, String> {
         .as_u64()
         .and_then(|n| u16::try_from(n).ok())
         .ok_or("vcpus вне диапазона")?;
-    let memory_mib = value["memory_mib"].as_u64().ok_or("memory_mib вне диапазона")?;
+    let memory_mib = value["memory_mib"]
+        .as_u64()
+        .ok_or("memory_mib вне диапазона")?;
     let vm = VmConfig {
         id: VmId(id.to_owned()),
         name: name.to_owned(),
@@ -129,7 +134,9 @@ impl Store {
     fn persist(&self) -> io::Result<()> {
         let values: Vec<Value> = self.machines.values().map(vm_json).collect();
         let data = serde_json::to_vec_pretty(&values).map_err(io::Error::other)?;
-        let tmp = self.path.with_extension(format!("{}.tmp", std::process::id()));
+        let tmp = self
+            .path
+            .with_extension(format!("{}.tmp", std::process::id()));
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -181,7 +188,10 @@ fn serve_client(stream: UnixStream, store: &mut Store) -> io::Result<()> {
     stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream);
     let mut bytes = Vec::new();
-    let size = reader.by_ref().take(MAX_REQUEST + 1).read_until(b'\n', &mut bytes)?;
+    let size = reader
+        .by_ref()
+        .take(MAX_REQUEST + 1)
+        .read_until(b'\n', &mut bytes)?;
     let response = if size == 0 || size as u64 > MAX_REQUEST || bytes.last() != Some(&b'\n') {
         json!({"ok": false, "error": "некорректный размер запроса"})
     } else {
@@ -214,8 +224,7 @@ fn run() -> Result<(), String> {
     // Не удаляем чужой или устаревший сокет без проверки владельца.
     let listener = UnixListener::bind(&socket).map_err(|e| e.to_string())?;
     let _guard = SocketGuard(socket.clone());
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))
-        .map_err(|e| e.to_string())?;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
     println!("Velox daemon: {}", socket.display());
     for accepted in listener.incoming() {
         match accepted {
@@ -247,7 +256,10 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn test_path() -> PathBuf {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         std::env::temp_dir().join(format!("velox-store-{}-{stamp}", std::process::id()))
     }
 
@@ -278,8 +290,11 @@ mod tests {
 
     #[test]
     fn rejects_invalid_vm() {
-        assert!(parse_vm(&json!({"id": "bad id", "name": "X",
-            "guest": "windows", "vcpus": 0, "memory_mib": 0})).is_err());
+        assert!(
+            parse_vm(&json!({"id": "bad id", "name": "X",
+            "guest": "windows", "vcpus": 0, "memory_mib": 0}))
+            .is_err()
+        );
     }
 
     #[test]

@@ -73,8 +73,8 @@ fn run_host_check() -> Result<(), String> {
 
 /// Возвращает путь к пользовательскому сокету velox-daemon.
 fn daemon_socket() -> Result<PathBuf, String> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .ok_or("переменная XDG_RUNTIME_DIR не задана")?;
+    let runtime =
+        std::env::var_os("XDG_RUNTIME_DIR").ok_or("переменная XDG_RUNTIME_DIR не задана")?;
     Ok(PathBuf::from(runtime).join("velox/daemon.sock"))
 }
 
@@ -84,12 +84,8 @@ fn daemon_socket() -> Result<PathBuf, String> {
 /// Возвращает сетевые, протокольные и прикладные ошибки.
 fn daemon_request(request: serde_json::Value) -> Result<serde_json::Value, String> {
     let socket = daemon_socket()?;
-    let mut stream = UnixStream::connect(&socket).map_err(|error| {
-        format!(
-            "нет связи с velox-daemon ({}): {error}",
-            socket.display()
-        )
-    })?;
+    let mut stream = UnixStream::connect(&socket)
+        .map_err(|error| format!("нет связи с velox-daemon ({}): {error}", socket.display()))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .map_err(|error| error.to_string())?;
@@ -110,7 +106,10 @@ fn daemon_request(request: serde_json::Value) -> Result<serde_json::Value, Strin
     let reply: serde_json::Value =
         serde_json::from_str(&response).map_err(|error| error.to_string())?;
     if reply["ok"] != true {
-        return Err(reply["error"].as_str().unwrap_or("ошибка демона").to_owned());
+        return Err(reply["error"]
+            .as_str()
+            .unwrap_or("ошибка демона")
+            .to_owned());
     }
     Ok(reply)
 }
@@ -125,7 +124,9 @@ fn run_daemon_ping() -> Result<(), String> {
 /// Показывает сохранённые конфигурации без запуска ВМ.
 fn run_vm_list() -> Result<(), String> {
     let reply = daemon_request(serde_json::json!({"command": "list"}))?;
-    let machines = reply["machines"].as_array().ok_or("ответ не содержит machines")?;
+    let machines = reply["machines"]
+        .as_array()
+        .ok_or("ответ не содержит machines")?;
     if machines.is_empty() {
         println!("Пока нет сохранённых ВМ");
     }
