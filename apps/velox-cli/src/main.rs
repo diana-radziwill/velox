@@ -176,20 +176,13 @@ fn run_vm_create(mut args: impl Iterator<Item = String>) -> Result<(), String> {
 /// Управляет тестовой сессией через пользовательский демон.
 ///
 /// Команды не загружают гостевую ОС и не используют сохранённые диски.
-fn run_vm_smoke(
-    command: &str,
-    mut args: impl Iterator<Item = String>,
-) -> Result<(), String> {
+fn run_vm_smoke(command: &str, mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let id = args.next().ok_or("укажите ID зарегистрированной ВМ")?;
     if args.next().is_some() {
         return Err("слишком много аргументов".into());
     }
     let reply = daemon_request(serde_json::json!({"command": command, "id": id}))?;
-    println!(
-        "{} — {}",
-        id,
-        reply["status"].as_str().unwrap_or("unknown")
-    );
+    println!("{} — {}", id, reply["status"].as_str().unwrap_or("unknown"));
     Ok(())
 }
 

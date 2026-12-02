@@ -190,7 +190,9 @@ impl Store {
                     return json!({"ok": false, "error": "виртуальная машина не зарегистрирована"});
                 }
                 let result = match request["command"].as_str() {
-                    Some("smoke-start") => self.supervisor.start_smoke(id).map(|()| "prelaunch".into()),
+                    Some("smoke-start") => {
+                        self.supervisor.start_smoke(id).map(|()| "prelaunch".into())
+                    }
                     Some("smoke-status") => self.supervisor.status(id),
                     Some("smoke-stop") => self.supervisor.stop(id).map(|()| "stopped".into()),
                     _ => unreachable!(),

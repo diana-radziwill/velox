@@ -56,10 +56,7 @@ impl Supervisor {
     /// # Ошибки
     /// Возвращает ошибку, если сессия отсутствует или QEMU не завершился.
     pub fn stop(&mut self, id: &str) -> Result<(), String> {
-        let session = self
-            .sessions
-            .remove(id)
-            .ok_or("сессия ВМ не запущена")?;
+        let session = self.sessions.remove(id).ok_or("сессия ВМ не запущена")?;
         session
             .shutdown(Duration::from_secs(3))
             .map_err(|error| error.to_string())
