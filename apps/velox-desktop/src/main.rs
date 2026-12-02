@@ -191,12 +191,12 @@ impl Render for Desktop {
                             .flex_col()
                             .gap_3()
                             .child(div().text_color(rgb(MUTED)).child("МОИ МАШИНЫ"))
-                            .children(machines.into_iter().map(|vm| {
+                            .children(machines.into_iter().enumerate().map(|(index, vm)| {
                                 let id = vm.id.clone();
                                 let is_selected = selected.as_deref() == Some(id.as_str());
                                 let background = if is_selected { 0x263957 } else { SURFACE };
                                 div()
-                                    .id(id.clone())
+                                    .id(("machine", index))
                                     .rounded_lg()
                                     .p_4()
                                     .bg(rgb(background))

@@ -42,7 +42,7 @@ pub fn request(command: &str, id: Option<&str>) -> Result<Value, String> {
     serde_json::to_writer(&mut stream, &request).map_err(|error| error.to_string())?;
     stream.write_all(b"\n").map_err(|error| error.to_string())?;
     let mut response = Vec::new();
-    let mut reader = BufReader::new(stream);
+    let reader = BufReader::new(stream);
     // В отличие от read_line без ограничений, не допускаем чтение
     // бесконечного ответа от неисправного демона.
     reader
@@ -96,7 +96,7 @@ pub fn viewer_socket(id: &str) -> Result<String, String> {
     reply["socket"]
         .as_str()
         .map(str::to_owned)
-        .ok_or("Ответ не содержит путь к SPICE")
+        .ok_or_else(|| "Ответ не содержит путь к SPICE".to_owned())
 }
 
 #[cfg(test)]
