@@ -151,7 +151,11 @@ impl Supervisor {
         if session.kind != SessionKind::Windows {
             return Err("для тестовой сессии используй vm-smoke-stop".into());
         }
-        if !session.process.is_alive().map_err(|error| error.to_string())? {
+        if !session
+            .process
+            .is_alive()
+            .map_err(|error| error.to_string())?
+        {
             self.sessions.remove(id);
             return Ok(());
         }
