@@ -69,14 +69,18 @@ impl Viewer {
         socket.set_read_timeout(None).map_err(|e| e.to_string())?;
         let input_socket = socket.try_clone().map_err(|e| e.to_string())?;
         let shutdown = socket.try_clone().map_err(|e| e.to_string())?;
+        // Ввод и запросы framebuffer используют единый сериализованный канал записи.
+        // Иначе два независимых write_all могут перемешать байты RFB-сообщений.
+        let writer = Arc::new(Mutex::new(input_socket));
         let (input_tx, input_rx) = mpsc::channel();
         let events = Arc::new(Mutex::new(None));
         let producer = Arc::clone(&events);
+        let input_writer = Arc::clone(&writer);
         thread::spawn(move || {
-            write_input(input_socket, input_rx);
+            write_input(input_writer, input_rx);
         });
         thread::spawn(move || {
-            if let Err(error) = read_frames_with_size(socket, &producer, width, height) {
+            if let Err(error) = read_frames_with_size(socket, &writer, &producer, width, height) {
                 publish(&producer, Event::Disconnected(error.to_string()));
             }
         });
@@ -199,6 +203,7 @@ fn request_frame(
 /// Вариант чтения с размерами framebuffer из handshake.
 fn read_frames_with_size(
     mut stream: UnixStream,
+    writer: &Mutex<UnixStream>,
     events: &Mutex<Option<Event>>,
     mut width: u16,
     mut height: u16,
@@ -267,7 +272,8 @@ fn read_frames_with_size(
                     publish(events, Event::Frame(Frame { width, height, png }));
                     last_publish = Instant::now();
                 }
-                request_frame(&mut stream, width, height, true)?;
+                let mut output = writer.lock().map_err(|_| protocol_error("RFB writer недоступен"))?;
+                request_frame(&mut output, width, height, true)?;
             }
             2 => {} // Bell
             3 => {
@@ -299,7 +305,7 @@ fn encode_png(rgba: &[u8], width: u16, height: u16) -> io::Result<Vec<u8>> {
 }
 
 /// Кодирует движения мыши и X11 keysyms в RFB client messages.
-fn write_input(mut stream: UnixStream, inputs: Receiver<Input>) {
+fn write_input(stream: Arc<Mutex<UnixStream>>, inputs: Receiver<Input>) {
     while let Ok(input) = inputs.recv() {
         let packet = match input {
             Input::Pointer { buttons, x, y } => {
@@ -314,7 +320,11 @@ fn write_input(mut stream: UnixStream, inputs: Receiver<Input>) {
                 p
             }
         };
-        if stream.write_all(&packet).is_err() {
+        // Одна блокировка покрывает весь пакет, а не отдельные write-вызовы.
+        let Ok(mut output) = stream.lock() else {
+            break;
+        };
+        if output.write_all(&packet).is_err() {
             break;
         }
     }
@@ -333,6 +343,15 @@ mod tests {
         assert_eq!(&BGRX_PIXEL_FORMAT[4..8], &[32, 24, 0, 1]);
         assert_eq!(&BGRX_PIXEL_FORMAT[14..17], &[16, 8, 0]);
         assert_eq!(BGRX_PIXEL_FORMAT.len(), 20);
+    }
+
+    #[test]
+    fn pixel_format_matches_bgrx_conversion() {
+        // RGB shifts = 16/8/0, little-endian wire bytes = B, G, R, X.
+        assert_eq!(&BGRX_PIXEL_FORMAT[8..14], &[0, 255, 0, 255, 0, 255]);
+        assert_eq!(&BGRX_PIXEL_FORMAT[14..17], &[16, 8, 0]);
+        let rgb = 0x0012_3456u32.to_le_bytes();
+        assert_eq!(bgrx_to_rgba(&rgb), [0x12, 0x34, 0x56, 255]);
     }
 
     #[test]
