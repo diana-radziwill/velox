@@ -22,12 +22,15 @@ const STROKE: u32 = 0x303b4e;
 const TEXT: u32 = 0xe9eff9;
 const MUTED: u32 = 0x9aa9bd;
 const ACCENT: u32 = 0x6da5ff;
+const DANGER: u32 = 0xc6535a;
 
 /// Модель окна менеджера виртуальных машин.
 struct Desktop {
     machines: Vec<ipc::Machine>,
     selected: Option<String>,
     message: String,
+    /// ID виртуальной машины, для которой пользователь подтвердит опасное действие.
+    pending_force_stop: Option<String>,
 }
 
 impl Desktop {
@@ -37,6 +40,7 @@ impl Desktop {
             machines: Vec::new(),
             selected: None,
             message: String::new(),
+            pending_force_stop: None,
         };
         desktop.refresh();
         desktop
@@ -54,12 +58,18 @@ impl Desktop {
                 {
                     self.selected = machines.first().map(|vm| vm.id.clone());
                 }
+                if self.pending_force_stop.as_ref().is_some_and(|id| {
+                    !machines.iter().any(|vm| &vm.id == id && vm.state != "stopped")
+                }) {
+                    self.pending_force_stop = None;
+                }
                 self.machines = machines;
             }
             Err(error) => {
                 self.message = error;
                 self.machines.clear();
                 self.selected = None;
+                self.pending_force_stop = None;
             }
         }
     }
@@ -74,6 +84,42 @@ impl Desktop {
             Ok(_) => self.refresh(),
             Err(error) => self.message = format!("{id}: {error}"),
         }
+    }
+
+    /// Первый клик показывает подтверждение, второй завершает ВМ.
+    ///
+    /// Повторное нажатие действует только на ту же выбранную ВМ; смена
+    /// выбора сбрасывает подтверждение. Это защитит от случайного клика.
+    fn request_force_stop(&mut self) {
+        let Some(id) = self.selected.clone() else {
+            self.message = "Выбери виртуальную машину".into();
+            return;
+        };
+        let is_stopped = self
+            .machines
+            .iter()
+            .find(|vm| vm.id == id)
+            .is_none_or(|vm| vm.state == "stopped");
+        if is_stopped {
+            self.pending_force_stop = None;
+            self.message = "Виртуальная машина уже остановлена".into();
+            return;
+        }
+        if self.pending_force_stop.as_deref() == Some(id.as_str()) {
+            self.pending_force_stop = None;
+            self.action("vm-force-stop");
+        } else {
+            self.pending_force_stop = Some(id.clone());
+            self.message = format!(
+                "ВНИМАНИЕ: аварийная остановка {id} может повредить данные. Нажми красную кнопку повторно для подтверждения."
+            );
+        }
+    }
+
+    /// Отменяет ожидаемую опасную операцию.
+    fn cancel_force_stop(&mut self) {
+        self.pending_force_stop = None;
+        self.message = "Принудительная остановка отменена".into();
     }
 
     /// Открывает внешний SPICE-клиент без изменения жизненного цикла гостя.
@@ -130,6 +176,7 @@ impl Render for Desktop {
         let machines = self.machines.clone();
         let selected = self.selected.clone();
         let message = self.message.clone();
+        let pending_force_stop = self.pending_force_stop.clone();
         let selected_vm = machines
             .iter()
             .find(|vm| Some(&vm.id) == selected.as_ref())
@@ -222,6 +269,7 @@ impl Render for Desktop {
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.selected = Some(id.clone());
+                                        this.pending_force_stop = None;
                                         cx.notify();
                                     }))
                             })),
@@ -260,6 +308,58 @@ impl Render for Desktop {
                                     .child(Self::action_button("Пауза", "vm-pause", cx))
                                     .child(Self::action_button("Продолжить", "vm-resume", cx))
                                     .child(Self::action_button("Выключить", "vm-shutdown", cx)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("force-stop")
+                                            .px_4()
+                                            .py_2()
+                                            .rounded_md()
+                                            .bg(rgb(DANGER))
+                                            .text_color(rgb(0xffffff))
+                                            .cursor_pointer()
+                                            .hover(|style| style.bg(rgb(0xa93c44)))
+                                            .child(
+                                                if pending_force_stop.as_ref() == selected.as_ref()
+                                                    && selected.is_some()
+                                                {
+                                                    "Подтвердить аварийную остановку"
+                                                } else {
+                                                    "Принудительно выключить"
+                                                },
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.request_force_stop();
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .when(
+                                        pending_force_stop.as_ref() == selected.as_ref()
+                                            && selected.is_some(),
+                                        |parent| {
+                                            parent.child(
+                                                div()
+                                                    .id("cancel-force-stop")
+                                                    .px_4()
+                                                    .py_2()
+                                                    .rounded_md()
+                                                    .border_1()
+                                                    .border_color(rgb(STROKE))
+                                                    .cursor_pointer()
+                                                    .child("Отмена")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.cancel_force_stop();
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                        },
+                                    ),
                             )
                             .child(
                                 div()
