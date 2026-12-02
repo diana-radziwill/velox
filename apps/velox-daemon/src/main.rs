@@ -115,7 +115,9 @@ struct SavedVm {
 /// Читает абсолютные пути к файлам ВМ из запроса.
 fn parse_media(value: &Value) -> Result<WindowsMedia, String> {
     fn path(value: &Value, key: &str) -> Result<PathBuf, String> {
-        let raw = value[key].as_str().ok_or_else(|| format!("отсутствует {key}"))?;
+        let raw = value[key]
+            .as_str()
+            .ok_or_else(|| format!("отсутствует {key}"))?;
         let path = PathBuf::from(raw);
         if !path.is_absolute() || raw.contains('\0') || raw.contains('\n') {
             return Err(format!("{key} должен быть абсолютным путём"));
@@ -227,7 +229,13 @@ impl Store {
                     if self.machines.contains_key(&id) {
                         return json!({"ok": false, "error": "VM с таким ID уже существует"});
                     }
-                    self.machines.insert(id.clone(), SavedVm { config: vm, media: None });
+                    self.machines.insert(
+                        id.clone(),
+                        SavedVm {
+                            config: vm,
+                            media: None,
+                        },
+                    );
                     if let Err(error) = self.persist() {
                         self.machines.remove(&id);
                         return json!({"ok": false, "error": error.to_string()});
@@ -265,7 +273,10 @@ impl Store {
                         }
                     }
                 }
-                let previous = self.machines.get_mut(id).and_then(|vm| vm.media.replace(media));
+                let previous = self
+                    .machines
+                    .get_mut(id)
+                    .and_then(|vm| vm.media.replace(media));
                 if let Err(error) = self.persist() {
                     if let Some(saved) = self.machines.get_mut(id) {
                         saved.media = previous;
@@ -504,12 +515,15 @@ mod tests {
 
     #[test]
     fn rejects_relative_media_paths() {
-        assert!(parse_media(&json!({
-            "disk": "./test.qcow2",
-            "installer_iso": "/tmp/test.iso",
-            "ovmf_code": "/tmp/code.fd",
-            "ovmf_vars": "/tmp/vars.fd"
-        })).is_err());
+        assert!(
+            parse_media(&json!({
+                "disk": "./test.qcow2",
+                "installer_iso": "/tmp/test.iso",
+                "ovmf_code": "/tmp/code.fd",
+                "ovmf_vars": "/tmp/vars.fd"
+            }))
+            .is_err()
+        );
     }
 
     #[test]

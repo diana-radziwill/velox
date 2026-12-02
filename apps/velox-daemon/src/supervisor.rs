@@ -8,9 +8,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 use velox_domain::VmConfig;
-use velox_qemu::{
-    Accelerator, QemuProcess, WindowsMedia, build_windows_command,
-};
+use velox_qemu::{Accelerator, QemuProcess, WindowsMedia, build_windows_command};
 
 /// Тип запущенной сессии, чтобы тестовые команды не выключали Windows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,7 +33,11 @@ impl Supervisor {
     /// Проверяет отсутствие живой сессии с указанным ID.
     fn ensure_stopped(&mut self, id: &str) -> Result<(), String> {
         if let Some(session) = self.sessions.get_mut(id) {
-            if session.process.is_alive().map_err(|error| error.to_string())? {
+            if session
+                .process
+                .is_alive()
+                .map_err(|error| error.to_string())?
+            {
                 return Err("сессия этой ВМ уже запущена".into());
             }
             self.sessions.remove(id);
@@ -69,11 +71,7 @@ impl Supervisor {
     ///
     /// # Ошибки
     /// Возвращает ошибку при отсутствии файлов, занятой ВМ или сбое QEMU.
-    pub fn start_windows(
-        &mut self,
-        config: &VmConfig,
-        media: &WindowsMedia,
-    ) -> Result<(), String> {
+    pub fn start_windows(&mut self, config: &VmConfig, media: &WindowsMedia) -> Result<(), String> {
         if config.memory_mib < 4096 {
             return Err("Windows 11 требует не менее 4096 МиБ RAM".into());
         }
@@ -83,7 +81,9 @@ impl Supervisor {
             .map_err(|error| error.to_string())?;
         // Демон запускается в пользовательской сессии systemd, где DISPLAY
         // и WAYLAND_DISPLAY могут отсутствовать. До viewer используем headless.
-        command.args.extend([OsString::from("-display"), OsString::from("none")]);
+        command
+            .args
+            .extend([OsString::from("-display"), OsString::from("none")]);
         let process = QemuProcess::start_command(
             Path::new("qemu-system-x86_64"),
             &command,
@@ -108,7 +108,11 @@ impl Supervisor {
         let Some(session) = self.sessions.get_mut(id) else {
             return Ok("stopped".into());
         };
-        if !session.process.is_alive().map_err(|error| error.to_string())? {
+        if !session
+            .process
+            .is_alive()
+            .map_err(|error| error.to_string())?
+        {
             self.sessions.remove(id);
             return Ok("stopped".into());
         }

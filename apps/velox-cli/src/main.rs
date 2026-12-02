@@ -197,7 +197,9 @@ fn run_vm_media_set(mut args: impl Iterator<Item = String>) -> Result<(), String
     let disk = args.next().ok_or("укажите абсолютный путь к QCOW2")?;
     let iso = args.next().ok_or("укажите абсолютный путь к ISO")?;
     let code = args.next().ok_or("укажите абсолютный путь к OVMF_CODE")?;
-    let vars = args.next().ok_or("укажите абсолютный путь к индивидуальному OVMF_VARS")?;
+    let vars = args
+        .next()
+        .ok_or("укажите абсолютный путь к индивидуальному OVMF_VARS")?;
     if args.next().is_some() {
         return Err("слишком много аргументов".into());
     }
