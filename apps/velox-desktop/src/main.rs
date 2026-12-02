@@ -59,7 +59,9 @@ impl Desktop {
                     self.selected = machines.first().map(|vm| vm.id.clone());
                 }
                 if self.pending_force_stop.as_ref().is_some_and(|id| {
-                    !machines.iter().any(|vm| &vm.id == id && vm.state != "stopped")
+                    !machines
+                        .iter()
+                        .any(|vm| &vm.id == id && vm.state != "stopped")
                 }) {
                     self.pending_force_stop = None;
                 }
