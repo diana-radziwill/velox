@@ -1,41 +1,106 @@
-//! Временный supervisor тестовых KVM-сессий, живущих внутри velox-daemon.
+//! Управление диагностическими и Windows-сессиями из velox-daemon.
 //!
-//! Сессии не сохраняются после завершения демона. Это только первый этап
-//! управления процессами, без дисков, UEFI и гостевых систем.
+//! Дочерние процессы живут, пока работает демон. После рестарта демона
+//! восстановление сессий пока не реализовано.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
-use velox_qemu::QemuProcess;
+use velox_domain::VmConfig;
+use velox_qemu::{
+    Accelerator, QemuProcess, WindowsMedia, build_windows_command,
+};
 
-/// Отдельный владелец процессов QEMU на протяжении жизни демона.
+/// Тип запущенной сессии, чтобы тестовые команды не выключали Windows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionKind {
+    Smoke,
+    Windows,
+}
+
+/// Активный дочерний процесс и его назначение.
+struct Session {
+    kind: SessionKind,
+    process: QemuProcess,
+}
+
+/// Владелец процессов QEMU на протяжении жизни пользовательского демона.
 #[derive(Default)]
 pub struct Supervisor {
-    sessions: BTreeMap<String, QemuProcess>,
+    sessions: BTreeMap<String, Session>,
 }
 
 impl Supervisor {
-    /// Запускает для зарегистрированной ВМ диагностический KVM-процесс.
-    ///
-    /// Созданный QEMU не содержит гостевой ОС и занимает 256 МиБ RAM.
-    ///
-    /// # Ошибки
-    /// Возвращает ошибку, если сессия уже существует либо QEMU недоступен.
-    pub fn start_smoke(&mut self, id: &str) -> Result<(), String> {
+    /// Проверяет отсутствие живой сессии с указанным ID.
+    fn ensure_stopped(&mut self, id: &str) -> Result<(), String> {
         if let Some(session) = self.sessions.get_mut(id) {
-            if session.is_alive().map_err(|error| error.to_string())? {
+            if session.process.is_alive().map_err(|error| error.to_string())? {
                 return Err("сессия этой ВМ уже запущена".into());
             }
             self.sessions.remove(id);
         }
-        let process =
-            QemuProcess::start_kvm_smoke(Path::new("qemu-system-x86_64"), Duration::from_secs(8))
-                .map_err(|error| error.to_string())?;
-        self.sessions.insert(id.to_owned(), process);
         Ok(())
     }
 
-    /// Возвращает действительное состояние дочернего процесса и QMP.
+    /// Запускает диагностическую KVM-сессию без гостевой ОС.
+    ///
+    /// # Ошибки
+    /// Возвращает ошибку, если ВМ уже работает или QEMU недоступен.
+    pub fn start_smoke(&mut self, id: &str) -> Result<(), String> {
+        self.ensure_stopped(id)?;
+        let process =
+            QemuProcess::start_kvm_smoke(Path::new("qemu-system-x86_64"), Duration::from_secs(8))
+                .map_err(|error| error.to_string())?;
+        self.sessions.insert(
+            id.to_owned(),
+            Session {
+                kind: SessionKind::Smoke,
+                process,
+            },
+        );
+        Ok(())
+    }
+
+    /// Запускает гостевую Windows через KVM с сохранёнными дисками и UEFI.
+    ///
+    /// На этом этапе дисплей отключён: отдельный viewer ещё не существует.
+    /// Выделенная ранее копия OVMF_VARS будет изменяться гостевой системой.
+    ///
+    /// # Ошибки
+    /// Возвращает ошибку при отсутствии файлов, занятой ВМ или сбое QEMU.
+    pub fn start_windows(
+        &mut self,
+        config: &VmConfig,
+        media: &WindowsMedia,
+    ) -> Result<(), String> {
+        if config.memory_mib < 4096 {
+            return Err("Windows 11 требует не менее 4096 МиБ RAM".into());
+        }
+        let id = &config.id.0;
+        self.ensure_stopped(id)?;
+        let mut command = build_windows_command(config, media, Accelerator::Kvm)
+            .map_err(|error| error.to_string())?;
+        // Демон запускается в пользовательской сессии systemd, где DISPLAY
+        // и WAYLAND_DISPLAY могут отсутствовать. До viewer используем headless.
+        command.args.extend([OsString::from("-display"), OsString::from("none")]);
+        let process = QemuProcess::start_command(
+            Path::new("qemu-system-x86_64"),
+            &command,
+            Duration::from_secs(15),
+        )
+        .map_err(|error| error.to_string())?;
+        self.sessions.insert(
+            id.clone(),
+            Session {
+                kind: SessionKind::Windows,
+                process,
+            },
+        );
+        Ok(())
+    }
+
+    /// Возвращает актуальное состояние QEMU, а не только запись в реестре.
     ///
     /// # Ошибки
     /// Возвращает ошибку при сбое проверки процесса или QMP.
@@ -43,21 +108,72 @@ impl Supervisor {
         let Some(session) = self.sessions.get_mut(id) else {
             return Ok("stopped".into());
         };
-        if !session.is_alive().map_err(|error| error.to_string())? {
+        if !session.process.is_alive().map_err(|error| error.to_string())? {
             self.sessions.remove(id);
             return Ok("stopped".into());
         }
-        let state = session.query_status().map_err(|error| error.to_string())?;
+        let state = session
+            .process
+            .query_status()
+            .map_err(|error| error.to_string())?;
         Ok(state["status"].as_str().unwrap_or("unknown").to_owned())
     }
 
-    /// Останавливает исключительно принадлежащую демону тестовую сессию.
+    /// Останавливает исключительно тестовую сессию без гостевой ОС.
     ///
     /// # Ошибки
-    /// Возвращает ошибку, если сессия отсутствует или QEMU не завершился.
-    pub fn stop(&mut self, id: &str) -> Result<(), String> {
+    /// Возвращает ошибку при отсутствии тестовой сессии или сбое остановки.
+    pub fn stop_smoke(&mut self, id: &str) -> Result<(), String> {
+        if self
+            .sessions
+            .get(id)
+            .is_some_and(|session| session.kind != SessionKind::Smoke)
+        {
+            return Err("Windows нельзя выключать командой smoke-stop".into());
+        }
         let session = self.sessions.remove(id).ok_or("сессия ВМ не запущена")?;
         session
+            .process
+            .shutdown(Duration::from_secs(3))
+            .map_err(|error| error.to_string())
+    }
+
+    /// Отправляет Windows запрос ACPI-выключения, не убивая QEMU по тайм-ауту.
+    ///
+    /// # Ошибки
+    /// Возвращает ошибку, если Windows не запущена либо QMP недоступен.
+    pub fn request_windows_shutdown(&mut self, id: &str) -> Result<(), String> {
+        let session = self.sessions.get_mut(id).ok_or("Windows не запущена")?;
+        if session.kind != SessionKind::Windows {
+            return Err("для тестовой сессии используй vm-smoke-stop".into());
+        }
+        if !session.process.is_alive().map_err(|error| error.to_string())? {
+            self.sessions.remove(id);
+            return Ok(());
+        }
+        session
+            .process
+            .request_guest_shutdown()
+            .map_err(|error| error.to_string())
+    }
+
+    /// Аварийно завершает Windows по явному запросу пользователя.
+    ///
+    /// Это может повредить открытые данные внутри гостя.
+    ///
+    /// # Ошибки
+    /// Возвращает ошибку, если Windows не запущена либо процесс не остановился.
+    pub fn force_stop_windows(&mut self, id: &str) -> Result<(), String> {
+        if self
+            .sessions
+            .get(id)
+            .is_some_and(|session| session.kind != SessionKind::Windows)
+        {
+            return Err("тестовую сессию останавливай через vm-smoke-stop".into());
+        }
+        let session = self.sessions.remove(id).ok_or("Windows не запущена")?;
+        session
+            .process
             .shutdown(Duration::from_secs(3))
             .map_err(|error| error.to_string())
     }
@@ -76,6 +192,26 @@ mod tests {
     #[test]
     fn unknown_session_cannot_be_stopped() {
         let mut supervisor = Supervisor::default();
-        assert!(supervisor.stop("missing").is_err());
+        assert!(supervisor.stop_smoke("missing").is_err());
+    }
+
+    #[test]
+    fn start_windows_rejects_insufficient_memory() {
+        use velox_domain::{GuestOs, VmId};
+        let config = VmConfig {
+            id: VmId("windows".into()),
+            name: "Windows".into(),
+            guest: GuestOs::Windows,
+            vcpus: 4,
+            memory_mib: 2048,
+        };
+        let media = WindowsMedia {
+            disk: "".into(),
+            installer_iso: "".into(),
+            ovmf_code: "".into(),
+            ovmf_vars: "".into(),
+        };
+        let mut supervisor = Supervisor::default();
+        assert!(supervisor.start_windows(&config, &media).is_err());
     }
 }

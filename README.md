@@ -59,3 +59,23 @@ cargo run -p velox-cli -- vm-smoke-stop windows11
 ```
 
 Команда `vm-smoke-start` не запускает Windows: она создаёт headless KVM-сессию без диска с 256 МиБ RAM. Процесс принадлежит демону, поэтому выход из CLI его не завершает. **Перезапуск или остановка самого демона завершат его дочерние QEMU-процессы**; возобновление после рестарта демона ещё не реализовано. Не используй эти команды для важных гостевых систем.
+
+## Экспериментальная Windows через демон
+
+После обновления бинарника демона и перезапуска пользовательского сервиса зарегистрируй носители для существующей Windows-ВМ:
+
+```bash
+cargo run -p velox-cli -- vm-media-set windows11 \
+  "$HOME/VMs/Windows11/system.qcow2" \
+  "$HOME/Downloads/Windows11.iso" \
+  /usr/share/edk2/x64/OVMF_CODE.4m.fd \
+  "$HOME/VMs/Windows11/OVMF_VARS.fd"
+
+cargo run -p velox-cli -- vm-start windows11
+cargo run -p velox-cli -- vm-status windows11
+cargo run -p velox-cli -- vm-shutdown windows11
+```
+
+**Важно:** это headless-запуск с KVM, без подключённого viewer и без TPM. QEMU сохраняет управление за демоном, но графическое окно сейчас **не открывается**. Для установки Windows 11 пока нельзя рассчитывать на интерактивность этого режима. `vm-shutdown` лишь запрашивает ACPI-выключение; повторяй `vm-status`, чтобы проверить завершение. `vm-force-stop` немедленно завершает процесс и может привести к потере данных. Не останавливай сервис systemd, пока Windows не выключена.
+
+Для установки Windows через графическое окно по-прежнему доступен экспериментальный `windows-boot` из CLI. Подробности — в [документации демона](docs/architecture/daemon.md).

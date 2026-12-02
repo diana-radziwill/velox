@@ -1,6 +1,6 @@
 //! Пользовательский демон Velox: IPC и постоянный реестр конфигураций.
 //!
-//! Демон владеет тестовыми KVM-сессиями; запуск гостевой ОС будет добавлен позже.
+//! Демон хранит конфигурации и владеет тестовыми и Windows-процессами QEMU.
 
 #[cfg(not(target_os = "linux"))]
 compile_error!("velox-daemon поддерживает только Linux");
@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use velox_config::validate;
 use velox_domain::{GuestOs, VmConfig, VmId};
+use velox_qemu::WindowsMedia;
 
 const MAX_REQUEST: u64 = 65_536;
 
@@ -104,10 +105,54 @@ fn vm_json(vm: &VmConfig) -> Value {
     })
 }
 
+/// Сохранённая конфигурация с необязательными носителями Windows.
+#[derive(Clone)]
+struct SavedVm {
+    config: VmConfig,
+    media: Option<WindowsMedia>,
+}
+
+/// Читает абсолютные пути к файлам ВМ из запроса.
+fn parse_media(value: &Value) -> Result<WindowsMedia, String> {
+    fn path(value: &Value, key: &str) -> Result<PathBuf, String> {
+        let raw = value[key].as_str().ok_or_else(|| format!("отсутствует {key}"))?;
+        let path = PathBuf::from(raw);
+        if !path.is_absolute() || raw.contains('\0') || raw.contains('\n') {
+            return Err(format!("{key} должен быть абсолютным путём"));
+        }
+        Ok(path)
+    }
+    Ok(WindowsMedia {
+        disk: path(value, "disk")?,
+        installer_iso: path(value, "installer_iso")?,
+        ovmf_code: path(value, "ovmf_code")?,
+        ovmf_vars: path(value, "ovmf_vars")?,
+    })
+}
+
+/// Сериализует пути носителей для сохранения вместе с ВМ.
+fn media_json(media: &WindowsMedia) -> Value {
+    json!({
+        "disk": media.disk.to_string_lossy(),
+        "installer_iso": media.installer_iso.to_string_lossy(),
+        "ovmf_code": media.ovmf_code.to_string_lossy(),
+        "ovmf_vars": media.ovmf_vars.to_string_lossy()
+    })
+}
+
+/// Возвращает запись в формате, совместимом с прежним machines.json.
+fn saved_json(saved: &SavedVm) -> Value {
+    let mut result = vm_json(&saved.config);
+    if let Some(media) = &saved.media {
+        result["media"] = media_json(media);
+    }
+    result
+}
+
 /// Реестр ВМ с атомарным сохранением конфигураций.
 struct Store {
     path: PathBuf,
-    machines: BTreeMap<String, VmConfig>,
+    machines: BTreeMap<String, SavedVm>,
     supervisor: Supervisor,
 }
 
@@ -127,7 +172,16 @@ impl Store {
                 .ok_or("формат хранилища должен быть массивом")?;
             for entry in records {
                 let vm = parse_vm(entry)?;
-                if store.machines.insert(vm.id.0.clone(), vm).is_some() {
+                let media = if entry.get("media").is_some() {
+                    Some(parse_media(&entry["media"])?)
+                } else {
+                    None
+                };
+                if store
+                    .machines
+                    .insert(vm.id.0.clone(), SavedVm { config: vm, media })
+                    .is_some()
+                {
                     return Err("найден повторный ID в хранилище".into());
                 }
             }
@@ -137,7 +191,7 @@ impl Store {
 
     /// Сохраняет полный снимок без перезаписи исходного файла до rename.
     fn persist(&self) -> io::Result<()> {
-        let values: Vec<Value> = self.machines.values().map(vm_json).collect();
+        let values: Vec<Value> = self.machines.values().map(saved_json).collect();
         let data = serde_json::to_vec_pretty(&values).map_err(io::Error::other)?;
         let tmp = self
             .path
@@ -173,7 +227,7 @@ impl Store {
                     if self.machines.contains_key(&id) {
                         return json!({"ok": false, "error": "VM с таким ID уже существует"});
                     }
-                    self.machines.insert(id.clone(), vm);
+                    self.machines.insert(id.clone(), SavedVm { config: vm, media: None });
                     if let Err(error) = self.persist() {
                         self.machines.remove(&id);
                         return json!({"ok": false, "error": error.to_string()});
@@ -182,6 +236,79 @@ impl Store {
                 }
                 Err(error) => json!({"ok": false, "error": error}),
             },
+            Some("media-set") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                let media = match parse_media(&request["media"]) {
+                    Ok(media) => media,
+                    Err(error) => return json!({"ok": false, "error": error}),
+                };
+                if !self.machines.contains_key(id) {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                }
+                if self.supervisor.status(id).as_deref() != Ok("stopped") {
+                    return json!({"ok": false, "error": "нельзя менять носители работающей ВМ"});
+                }
+                if self.machines[id].config.guest != GuestOs::Windows {
+                    return json!({"ok": false, "error": "этот профиль поддерживает только Windows"});
+                }
+                // Предотвращаем совместное использование одного записываемого
+                // диска или NVRAM разными ВМ внутри реестра.
+                for (other_id, saved) in &self.machines {
+                    if other_id == id {
+                        continue;
+                    }
+                    if let Some(other) = &saved.media {
+                        if other.disk == media.disk || other.ovmf_vars == media.ovmf_vars {
+                            return json!({"ok": false, "error": "диск или UEFI VARS уже назначен другой ВМ"});
+                        }
+                    }
+                }
+                let previous = self.machines.get_mut(id).and_then(|vm| vm.media.replace(media));
+                if let Err(error) = self.persist() {
+                    if let Some(saved) = self.machines.get_mut(id) {
+                        saved.media = previous;
+                    }
+                    return json!({"ok": false, "error": error.to_string()});
+                }
+                json!({"ok": true, "id": id})
+            }
+            Some("vm-start" | "vm-status" | "vm-shutdown" | "vm-force-stop") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                let Some(saved) = self.machines.get(id) else {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                };
+                let result = match request["command"].as_str() {
+                    Some("vm-start") => {
+                        if saved.config.guest != GuestOs::Windows {
+                            Err("в этом этапе поддерживается только Windows".into())
+                        } else if let Some(media) = &saved.media {
+                            self.supervisor
+                                .start_windows(&saved.config, media)
+                                .map(|()| "running".into())
+                        } else {
+                            Err("сначала настрой носители через vm-media-set".into())
+                        }
+                    }
+                    Some("vm-status") => self.supervisor.status(id),
+                    Some("vm-shutdown") => self
+                        .supervisor
+                        .request_windows_shutdown(id)
+                        .map(|()| "shutdown-requested".into()),
+                    Some("vm-force-stop") => self
+                        .supervisor
+                        .force_stop_windows(id)
+                        .map(|()| "stopped".into()),
+                    _ => unreachable!(),
+                };
+                match result {
+                    Ok(status) => json!({"ok": true, "id": id, "status": status}),
+                    Err(error) => json!({"ok": false, "error": error}),
+                }
+            }
             Some("smoke-start" | "smoke-status" | "smoke-stop") => {
                 let Some(id) = request["id"].as_str() else {
                     return json!({"ok": false, "error": "не указан ID виртуальной машины"});
@@ -194,7 +321,7 @@ impl Store {
                         self.supervisor.start_smoke(id).map(|()| "prelaunch".into())
                     }
                     Some("smoke-status") => self.supervisor.status(id),
-                    Some("smoke-stop") => self.supervisor.stop(id).map(|()| "stopped".into()),
+                    Some("smoke-stop") => self.supervisor.stop_smoke(id).map(|()| "stopped".into()),
                     _ => unreachable!(),
                 };
                 match result {
@@ -338,6 +465,68 @@ mod tests {
         let response = store.handle(&json!({"command": "smoke-status", "id": "vm1"}));
         assert_eq!(response["ok"], true);
         assert_eq!(response["status"], "stopped");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn media_is_backward_compatible_and_persistent() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        assert_eq!(
+            store.handle(&json!({
+                "command": "create",
+                "machine": {
+                    "id": "test", "name": "Windows",
+                    "guest": "windows", "vcpus": 4, "memory_mib": 6144
+                }
+            }))["ok"],
+            true
+        );
+        let response = store.handle(&json!({
+            "command": "media-set",
+            "id": "test",
+            "media": {
+                "disk": "/tmp/test.qcow2",
+                "installer_iso": "/tmp/test.iso",
+                "ovmf_code": "/tmp/OVMF_CODE.fd",
+                "ovmf_vars": "/tmp/OVMF_VARS.fd"
+            }
+        }));
+        assert_eq!(response["ok"], true);
+        let reopened = Store::open(path.clone()).unwrap();
+        let stored = reopened.machines.get("test").unwrap();
+        assert_eq!(
+            stored.media.as_ref().unwrap().disk,
+            PathBuf::from("/tmp/test.qcow2")
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_relative_media_paths() {
+        assert!(parse_media(&json!({
+            "disk": "./test.qcow2",
+            "installer_iso": "/tmp/test.iso",
+            "ovmf_code": "/tmp/code.fd",
+            "ovmf_vars": "/tmp/vars.fd"
+        })).is_err());
+    }
+
+    #[test]
+    fn windows_start_requires_media() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        store.handle(&json!({
+            "command": "create",
+            "machine": {
+                "id": "test", "name": "Windows",
+                "guest": "windows", "vcpus": 4, "memory_mib": 6144
+            }
+        }));
+        assert_eq!(
+            store.handle(&json!({"command": "vm-start", "id": "test"}))["ok"],
+            false
+        );
         fs::remove_file(path).unwrap();
     }
 

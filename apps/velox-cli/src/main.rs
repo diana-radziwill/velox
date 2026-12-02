@@ -39,6 +39,11 @@ fn print_help() {
     println!("  vm-smoke-start <id>          Запустить тестовую KVM-сессию через демон");
     println!("  vm-smoke-status <id>         Проверить состояние KVM-сессии");
     println!("  vm-smoke-stop <id>           Завершить тестовую KVM-сессию");
+    println!("  vm-media-set <id> <disk> <iso> <code> <vars>  Сохранить пути Windows");
+    println!("  vm-start <id>                Запустить Windows через демон (без экрана)");
+    println!("  vm-status <id>               Получить состояние QEMU");
+    println!("  vm-shutdown <id>             Запросить штатное выключение Windows");
+    println!("  vm-force-stop <id>           Аварийно остановить QEMU (опасно)");
     println!("  demo                         Проверка реестра и жизненного цикла");
     println!("  plan                         Пример аргументов QEMU (не выполняются)");
     println!("  qmp-status <путь к .sock>    Статус QEMU через Unix socket");
@@ -90,7 +95,7 @@ fn daemon_request(request: serde_json::Value) -> Result<serde_json::Value, Strin
     let mut stream = UnixStream::connect(&socket)
         .map_err(|error| format!("нет связи с velox-daemon ({}): {error}", socket.display()))?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .map_err(|error| error.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
@@ -177,6 +182,41 @@ fn run_vm_create(mut args: impl Iterator<Item = String>) -> Result<(), String> {
 ///
 /// Команды не загружают гостевую ОС и не используют сохранённые диски.
 fn run_vm_smoke(command: &str, mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let id = args.next().ok_or("укажите ID зарегистрированной ВМ")?;
+    if args.next().is_some() {
+        return Err("слишком много аргументов".into());
+    }
+    let reply = daemon_request(serde_json::json!({"command": command, "id": id}))?;
+    println!("{} — {}", id, reply["status"].as_str().unwrap_or("unknown"));
+    Ok(())
+}
+
+/// Сохраняет абсолютные пути уже существующих носителей гостевой Windows.
+fn run_vm_media_set(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let id = args.next().ok_or("укажите ID зарегистрированной ВМ")?;
+    let disk = args.next().ok_or("укажите абсолютный путь к QCOW2")?;
+    let iso = args.next().ok_or("укажите абсолютный путь к ISO")?;
+    let code = args.next().ok_or("укажите абсолютный путь к OVMF_CODE")?;
+    let vars = args.next().ok_or("укажите абсолютный путь к индивидуальному OVMF_VARS")?;
+    if args.next().is_some() {
+        return Err("слишком много аргументов".into());
+    }
+    daemon_request(serde_json::json!({
+        "command": "media-set",
+        "id": id,
+        "media": {
+            "disk": disk,
+            "installer_iso": iso,
+            "ovmf_code": code,
+            "ovmf_vars": vars
+        }
+    }))?;
+    println!("Носители Windows сохранены для {id}");
+    Ok(())
+}
+
+/// Отправляет операцию жизненного цикла гостевой Windows демону.
+fn run_vm_action(command: &str, mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let id = args.next().ok_or("укажите ID зарегистрированной ВМ")?;
     if args.next().is_some() {
         return Err("слишком много аргументов".into());
@@ -480,6 +520,11 @@ fn main() -> ExitCode {
         Some("vm-smoke-start") => run_vm_smoke("smoke-start", args),
         Some("vm-smoke-status") => run_vm_smoke("smoke-status", args),
         Some("vm-smoke-stop") => run_vm_smoke("smoke-stop", args),
+        Some("vm-media-set") => run_vm_media_set(args),
+        Some("vm-start") => run_vm_action("vm-start", args),
+        Some("vm-status") => run_vm_action("vm-status", args),
+        Some("vm-shutdown") => run_vm_action("vm-shutdown", args),
+        Some("vm-force-stop") => run_vm_action("vm-force-stop", args),
         Some("plan") => run_plan(),
         Some("qmp-status") => run_qmp_status(args.next()),
         Some("qemu-smoke") => run_qemu_smoke(args.next(), false),
