@@ -11,9 +11,9 @@ use velox_config::validate;
 use velox_core::{VmLifecycle, VmRegistry};
 use velox_domain::{GuestOs, VmConfig, VmId, VmState};
 use velox_qemu::{
-    Accelerator, QemuProcess, QmpClient, TpmEmulator, WindowsMedia, WindowsSecurity,
+    Accelerator, HostCheck, QemuProcess, QmpClient, TpmEmulator, WindowsMedia, WindowsSecurity,
     apply_windows_security, build_command, build_windows_command, create_qcow2,
-    initialize_uefi_vars, probe_host, HostCheck,
+    initialize_uefi_vars, probe_host,
 };
 
 /// Возвращает пример конфигурации для проверки ранних компонентов.

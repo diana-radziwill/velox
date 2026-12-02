@@ -98,17 +98,20 @@ fn probe_firmware() -> HostCheck {
             "/usr/share/OVMF/OVMF_VARS_4M.fd",
         ),
     ];
-    find_firmware_pair(CANDIDATES)
-        .map_or_else(
-            || HostCheck::Unavailable(
+    find_firmware_pair(CANDIDATES).map_or_else(
+        || {
+            HostCheck::Unavailable(
                 "пара OVMF не найдена в стандартных путях; проверь пакет edk2-ovmf".into(),
-            ),
-            |(code, vars)| HostCheck::Available(format!(
+            )
+        },
+        |(code, vars)| {
+            HostCheck::Available(format!(
                 "CODE: {}; VARS: {}",
                 code.display(),
                 vars.display()
-            )),
-        )
+            ))
+        },
+    )
 }
 
 /// Возвращает первую пару существующих файлов прошивки.
