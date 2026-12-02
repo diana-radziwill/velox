@@ -293,10 +293,12 @@ impl QemuProcess {
             command.arg("-spice").arg(spice_option(path));
         }
         if let Some(path) = &vnc_socket {
-            let path = path.to_str().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "путь VNC не UTF-8")
-            })?;
-            command.arg("-vnc").arg(format!("unix:{}", path.replace(',', ",,")));
+            let path = path
+                .to_str()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "путь VNC не UTF-8"))?;
+            command
+                .arg("-vnc")
+                .arg(format!("unix:{}", path.replace(',', ",,")));
         }
         let mut child = command
             .stdin(Stdio::null())

@@ -49,29 +49,31 @@ pub struct NativeViewer {
 impl NativeViewer {
     /// Создаёт представление и настраивает опрос готовых кадров (без блокировки UI).
     fn new(title: String, transport: Viewer, cx: &mut Context<Self>) -> Self {
-        cx.spawn(async move |this, cx| loop {
-            Timer::after(Duration::from_millis(40)).await;
-            if this
-                .update(cx, |viewer, cx| {
-                    if let Some(event) = viewer.transport.poll() {
-                        match event {
-                            Event::Frame(Frame { width, height, png }) => {
-                                viewer.width = width;
-                                viewer.height = height;
-                                viewer.image =
-                                    Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
-                                viewer.status = format!("{width} × {height} · RFB");
+        cx.spawn(async move |this, cx| {
+            loop {
+                Timer::after(Duration::from_millis(40)).await;
+                if this
+                    .update(cx, |viewer, cx| {
+                        if let Some(event) = viewer.transport.poll() {
+                            match event {
+                                Event::Frame(Frame { width, height, png }) => {
+                                    viewer.width = width;
+                                    viewer.height = height;
+                                    viewer.image =
+                                        Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
+                                    viewer.status = format!("{width} × {height} · RFB");
+                                }
+                                Event::Disconnected(error) => {
+                                    viewer.status = format!("Соединение завершено: {error}");
+                                }
                             }
-                            Event::Disconnected(error) => {
-                                viewer.status = format!("Соединение завершено: {error}");
-                            }
+                            cx.notify();
                         }
-                        cx.notify();
-                    }
-                })
-                .is_err()
-            {
-                break;
+                    })
+                    .is_err()
+                {
+                    break;
+                }
             }
         })
         .detach();
@@ -219,13 +221,12 @@ impl Render for NativeViewer {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_color(rgb(0xe9eff9)).child(format!("Velox Viewer — {title}")))
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(0x9aa9bd))
-                            .child(status),
-                    ),
+                            .text_color(rgb(0xe9eff9))
+                            .child(format!("Velox Viewer — {title}")),
+                    )
+                    .child(div().text_sm().text_color(rgb(0x9aa9bd)).child(status)),
             )
             .child(
                 div()
@@ -245,14 +246,16 @@ impl Render for NativeViewer {
                         MouseButton::Left,
                         cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
                             viewer.focus.focus(window, cx);
-                            viewer.pointer(f32::from(event.position.x), f32::from(event.position.y));
+                            viewer
+                                .pointer(f32::from(event.position.x), f32::from(event.position.y));
                             viewer.button(event.button, true);
                         }),
                     )
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|viewer, event: &MouseUpEvent, _, _| {
-                            viewer.pointer(f32::from(event.position.x), f32::from(event.position.y));
+                            viewer
+                                .pointer(f32::from(event.position.x), f32::from(event.position.y));
                             viewer.button(event.button, false);
                         }),
                     )
@@ -260,14 +263,16 @@ impl Render for NativeViewer {
                         MouseButton::Right,
                         cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
                             viewer.focus.focus(window, cx);
-                            viewer.pointer(f32::from(event.position.x), f32::from(event.position.y));
+                            viewer
+                                .pointer(f32::from(event.position.x), f32::from(event.position.y));
                             viewer.button(event.button, true);
                         }),
                     )
                     .on_mouse_up(
                         MouseButton::Right,
                         cx.listener(|viewer, event: &MouseUpEvent, _, _| {
-                            viewer.pointer(f32::from(event.position.x), f32::from(event.position.y));
+                            viewer
+                                .pointer(f32::from(event.position.x), f32::from(event.position.y));
                             viewer.button(event.button, false);
                         }),
                     )

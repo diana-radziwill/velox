@@ -105,9 +105,7 @@ pub fn native_viewer_socket(id: &str) -> Result<String, String> {
     if reply["protocol"] != "rfb+unix" {
         return Err("демон вернул неожиданный протокол видеоканала".into());
     }
-    let socket = reply["socket"]
-        .as_str()
-        .ok_or("демон не вернул путь VNC")?;
+    let socket = reply["socket"].as_str().ok_or("демон не вернул путь VNC")?;
     if !PathBuf::from(socket).is_absolute() {
         return Err("ожидался абсолютный путь к локальному сокету".into());
     }

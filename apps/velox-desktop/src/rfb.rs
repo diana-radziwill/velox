@@ -170,7 +170,12 @@ fn check_dimensions(width: u16, height: u16) -> io::Result<()> {
     Ok(())
 }
 
-fn request_frame(stream: &mut UnixStream, width: u16, height: u16, incremental: bool) -> io::Result<()> {
+fn request_frame(
+    stream: &mut UnixStream,
+    width: u16,
+    height: u16,
+    incremental: bool,
+) -> io::Result<()> {
     let mut bytes = [3, u8::from(incremental), 0, 0, 0, 0, 0, 0, 0, 0];
     bytes[6..8].copy_from_slice(&width.to_be_bytes());
     bytes[8..10].copy_from_slice(&height.to_be_bytes());
@@ -222,7 +227,8 @@ fn read_frames_with_size(
                     let mut line = vec![0; usize::from(rw) * 4];
                     for row in 0..rh {
                         stream.read_exact(&mut line)?;
-                        let offset = (usize::from(y + row) * usize::from(width) + usize::from(x)) * 4;
+                        let offset =
+                            (usize::from(y + row) * usize::from(width) + usize::from(x)) * 4;
                         for (pixel, dest) in line
                             .chunks_exact(4)
                             .zip(rgba[offset..offset + line.len()].chunks_exact_mut(4))

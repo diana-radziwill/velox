@@ -359,7 +359,12 @@ impl Render for Desktop {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_xl().font_weight(gpui::FontWeight::BOLD).child("Velox"))
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .child("Velox"),
+                            )
                             .child(
                                 div()
                                     .text_sm()
@@ -429,15 +434,12 @@ impl Render for Desktop {
                                                     .child(vm.name),
                                             ),
                                     )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(rgb(MUTED))
-                                            .child(format!(
-                                                "{} · {} vCPU · {} МиБ",
-                                                vm_state::label(&vm.state), vm.vcpus, vm.memory_mib
-                                            )),
-                                    )
+                                    .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
+                                        "{} · {} vCPU · {} МиБ",
+                                        vm_state::label(&vm.state),
+                                        vm.vcpus,
+                                        vm.memory_mib
+                                    )))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.selected = Some(id.clone());
                                         this.pending_force_stop = None;
@@ -454,35 +456,28 @@ impl Render for Desktop {
                             .rounded_lg()
                             .bg(rgb(SURFACE))
                             .p_5()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .child(selected_vm.as_ref().map_or_else(
-                                        || "Выбери виртуальную машину".to_owned(),
-                                        |vm| vm.name.clone(),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_color(rgb(MUTED))
-                                    .child(selected_vm.as_ref().map_or_else(
-                                        || "Конфигурации загружаются из velox-daemon".to_owned(),
-                                        |vm| format!("Состояние: {}", vm_state::label(&vm.state)),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(MUTED))
-                                    .child(selected_vm.as_ref().map_or_else(
-                                        || "Нет выбранной конфигурации".to_owned(),
-                                        |vm| format!(
+                            .child(div().text_xl().child(selected_vm.as_ref().map_or_else(
+                                || "Выбери виртуальную машину".to_owned(),
+                                |vm| vm.name.clone(),
+                            )))
+                            .child(div().text_color(rgb(MUTED)).child(
+                                selected_vm.as_ref().map_or_else(
+                                    || "Конфигурации загружаются из velox-daemon".to_owned(),
+                                    |vm| format!("Состояние: {}", vm_state::label(&vm.state)),
+                                ),
+                            ))
+                            .child(div().text_sm().text_color(rgb(MUTED)).child(
+                                selected_vm.as_ref().map_or_else(
+                                    || "Нет выбранной конфигурации".to_owned(),
+                                    |vm| {
+                                        format!(
                                             "Ресурсы: {} vCPU · {} ГиБ RAM",
                                             vm.vcpus,
                                             vm.memory_mib as f64 / 1024.0
-                                        ),
-                                    )),
-                            )
+                                        )
+                                    },
+                                ),
+                            ))
                             .when_some(operation, |parent, operation| {
                                 parent.child(
                                     div()
@@ -535,16 +530,30 @@ impl Render for Desktop {
                                             .px_4()
                                             .py_2()
                                             .rounded_md()
-                                            .bg(rgb(if !busy && vm_state::allows("vm-force-stop", &selected_state) {
-                                                DANGER
-                                            } else {
-                                                BACKGROUND
-                                            }))
-                                            .text_color(rgb(if !busy && vm_state::allows("vm-force-stop", &selected_state) {
-                                                0xffffff
-                                            } else {
-                                                MUTED
-                                            }))
+                                            .bg(rgb(
+                                                if !busy
+                                                    && vm_state::allows(
+                                                        "vm-force-stop",
+                                                        &selected_state,
+                                                    )
+                                                {
+                                                    DANGER
+                                                } else {
+                                                    BACKGROUND
+                                                },
+                                            ))
+                                            .text_color(rgb(
+                                                if !busy
+                                                    && vm_state::allows(
+                                                        "vm-force-stop",
+                                                        &selected_state,
+                                                    )
+                                                {
+                                                    0xffffff
+                                                } else {
+                                                    MUTED
+                                                },
+                                            ))
                                             .child(
                                                 if pending_force_stop.as_ref() == selected.as_ref()
                                                     && selected.is_some()
@@ -555,7 +564,11 @@ impl Render for Desktop {
                                                 },
                                             )
                                             .when(
-                                                !busy && vm_state::allows("vm-force-stop", &selected_state),
+                                                !busy
+                                                    && vm_state::allows(
+                                                        "vm-force-stop",
+                                                        &selected_state,
+                                                    ),
                                                 |button| {
                                                     button
                                                         .cursor_pointer()
@@ -595,16 +608,20 @@ impl Render for Desktop {
                                     .px_4()
                                     .py_3()
                                     .rounded_md()
-                                    .bg(rgb(if !busy && vm_state::allows("vm-viewer", &selected_state) {
-                                        ACCENT
-                                    } else {
-                                        BACKGROUND
-                                    }))
-                                    .text_color(rgb(if !busy && vm_state::allows("vm-viewer", &selected_state) {
-                                        0x10141d
-                                    } else {
-                                        MUTED
-                                    }))
+                                    .bg(rgb(
+                                        if !busy && vm_state::allows("vm-viewer", &selected_state) {
+                                            ACCENT
+                                        } else {
+                                            BACKGROUND
+                                        },
+                                    ))
+                                    .text_color(rgb(
+                                        if !busy && vm_state::allows("vm-viewer", &selected_state) {
+                                            0x10141d
+                                        } else {
+                                            MUTED
+                                        },
+                                    ))
                                     .child("Открыть в GPUI Viewer")
                                     .when(
                                         !busy && vm_state::allows("vm-viewer", &selected_state),
