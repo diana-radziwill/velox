@@ -5,9 +5,9 @@
 
 use crate::rfb::{Event, Frame, Input, Viewer};
 use gpui::{
-    App, Bounds, Context, CursorStyle, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Render, RenderImage, Timer, Window,
-    WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, size,
+    App, Bounds, Context, CursorStyle, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Render, RenderImage,
+    Timer, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, size,
 };
 use image::{Frame as ImageFrame, RgbaImage};
 use std::sync::Arc;
