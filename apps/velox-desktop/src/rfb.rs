@@ -1,7 +1,7 @@
 //! Минимальный локальный RFB 3.8 transport для встроенного GPUI Viewer.
 //!
 //! Поддерживает только Unix sockets, None security, Raw 32-bit pixel data
-//! и DesktopSize. Кодирование PNG временное: это не финальный zero-copy путь.
+//! и DesktopSize. Пиксели передаются без PNG-кодирования.
 //! Сетевые подключения и удалённую аутентификацию намеренно не поддерживаем.
 
 use std::io::{self, Read, Write};
@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Максимальная площадь гостевого экрана (предотвращение OOM).
 const MAX_PIXELS: usize = 2560 * 1600;
@@ -25,11 +25,11 @@ const BGRX_PIXEL_FORMAT: [u8; 20] = [
     0, 0, 0, // padding
 ];
 
-/// Готовый кадр для GPUI (PNG, собственные размеры).
+/// Готовый кадр для GPUI (плотный BGRA8, собственные размеры).
 pub struct Frame {
     pub width: u16,
     pub height: u16,
-    pub png: Vec<u8>,
+    pub bgra: Vec<u8>,
 }
 
 /// События видеосессии от фонового RFB-reader.
@@ -132,9 +132,9 @@ fn publish(slot: &Mutex<Option<Event>>, event: Event) {
     }
 }
 
-/// Преобразует пиксель BGRX little-endian в RGBA.
-fn bgrx_to_rgba(pixel: &[u8]) -> [u8; 4] {
-    [pixel[2], pixel[1], pixel[0], 255]
+/// Преобразует BGRX в BGRA, сохраняя порядок каналов для GPUI.
+fn bgrx_to_bgra(pixel: &[u8]) -> [u8; 4] {
+    [pixel[0], pixel[1], pixel[2], 255]
 }
 
 /// Инициализирует RFB и запрашивает 32-bit BGRX little-endian Raw encoding.
@@ -208,10 +208,7 @@ fn read_frames_with_size(
     mut width: u16,
     mut height: u16,
 ) -> io::Result<()> {
-    let mut rgba = vec![0u8; usize::from(width) * usize::from(height) * 4];
-    // Не пересоздаём GPUI PNG-ассет чаще ~30 кадров/с при потоке
-    // мелких обновлений (включая движение курсора).
-    let mut last_publish = Instant::now() - Duration::from_millis(34);
+    let mut bgra = vec![0u8; usize::from(width) * usize::from(height) * 4];
     loop {
         let mut message = [0u8; 1];
         stream.read_exact(&mut message)?;
@@ -234,7 +231,7 @@ fn read_frames_with_size(
                         check_dimensions(rw, rh)?;
                         width = rw;
                         height = rh;
-                        rgba = vec![0; usize::from(width) * usize::from(height) * 4];
+                        bgra = vec![0; usize::from(width) * usize::from(height) * 4];
                         changed = true;
                         continue;
                     }
@@ -253,24 +250,24 @@ fn read_frames_with_size(
                             (usize::from(y + row) * usize::from(width) + usize::from(x)) * 4;
                         for (pixel, dest) in line
                             .chunks_exact(4)
-                            .zip(rgba[offset..offset + line.len()].chunks_exact_mut(4))
+                            .zip(bgra[offset..offset + line.len()].chunks_exact_mut(4))
                         {
-                            dest.copy_from_slice(&bgrx_to_rgba(pixel));
+                            dest.copy_from_slice(&bgrx_to_bgra(pixel));
                         }
                     }
                     changed = true;
                 }
                 if changed {
-                    // Ограничиваем частоту PNG-кодирования, чтобы обновления
-                    // курсора не заставляли GPUI постоянно загружать картинки.
-                    let remaining =
-                        Duration::from_millis(33).saturating_sub(last_publish.elapsed());
-                    if !remaining.is_zero() {
-                        thread::sleep(remaining);
-                    }
-                    let png = encode_png(&rgba, width, height)?;
-                    publish(events, Event::Frame(Frame { width, height, png }));
-                    last_publish = Instant::now();
+                    // Сохраняем единственный готовый кадр без PNG encode/decode.
+                    // В фоне остаётся собственный framebuffer для частичных rect-обновлений.
+                    publish(
+                        events,
+                        Event::Frame(Frame {
+                            width,
+                            height,
+                            bgra: bgra.clone(),
+                        }),
+                    );
                 }
                 let mut output = writer
                     .lock()
@@ -291,19 +288,6 @@ fn read_frames_with_size(
             _ => return Err(protocol_error("неизвестный ответ RFB сервера")),
         }
     }
-}
-
-fn encode_png(rgba: &[u8], width: u16, height: u16) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut bytes, u32::from(width), u32::from(height));
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
-        let mut writer = encoder.write_header().map_err(io::Error::other)?;
-        writer.write_image_data(rgba).map_err(io::Error::other)?;
-    }
-    Ok(bytes)
 }
 
 /// Кодирует движения мыши и X11 keysyms в RFB client messages.
@@ -353,15 +337,15 @@ mod tests {
         assert_eq!(&BGRX_PIXEL_FORMAT[8..14], &[0, 255, 0, 255, 0, 255]);
         assert_eq!(&BGRX_PIXEL_FORMAT[14..17], &[16, 8, 0]);
         let rgb = 0x0012_3456u32.to_le_bytes();
-        assert_eq!(bgrx_to_rgba(&rgb), [0x12, 0x34, 0x56, 255]);
+        assert_eq!(bgrx_to_bgra(&rgb), [0x56, 0x34, 0x12, 255]);
     }
 
     #[test]
     fn converts_primary_colors_and_white() {
-        assert_eq!(bgrx_to_rgba(&[0, 0, 255, 0]), [255, 0, 0, 255]);
-        assert_eq!(bgrx_to_rgba(&[0, 255, 0, 0]), [0, 255, 0, 255]);
-        assert_eq!(bgrx_to_rgba(&[255, 0, 0, 0]), [0, 0, 255, 255]);
-        assert_eq!(bgrx_to_rgba(&[255, 255, 255, 0]), [255, 255, 255, 255]);
+        assert_eq!(bgrx_to_bgra(&[0, 0, 255, 0]), [0, 0, 255, 255]);
+        assert_eq!(bgrx_to_bgra(&[0, 255, 0, 0]), [0, 255, 0, 255]);
+        assert_eq!(bgrx_to_bgra(&[255, 0, 0, 0]), [255, 0, 0, 255]);
+        assert_eq!(bgrx_to_bgra(&[255, 255, 255, 0]), [255, 255, 255, 255]);
     }
 
     #[test]
@@ -373,9 +357,4 @@ mod tests {
         assert!(matches!(latest, Some(Event::Disconnected(message)) if message == "новое"));
     }
 
-    #[test]
-    fn png_encoding_round_trip_signature() {
-        let bytes = encode_png(&[255, 0, 0, 255], 1, 1).unwrap();
-        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
-    }
 }
