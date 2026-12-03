@@ -162,6 +162,90 @@ fn validate_media_files(media: &WindowsMedia) -> Result<(), String> {
     Ok(())
 }
 
+/// Создаёт новую Secure Boot NVRAM с ключами Microsoft, не изменяя старую.
+///
+/// Использует Arch Linux OVMF (4 MiB) и virt-fw-vars. Настройки загрузки
+/// исходной NVRAM не переносятся: создание требует подтверждения в UI.
+fn prepare_secure_boot_nvram(
+    registry: &Path,
+    id: &str,
+    media: &WindowsMedia,
+) -> Result<(PathBuf, PathBuf), String> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("недопустимый ID для каталога Secure Boot".into());
+    }
+    let firmware_dir = media
+        .ovmf_code
+        .parent()
+        .ok_or("у OVMF_CODE не найден каталог")?;
+    let code = firmware_dir.join("OVMF_CODE.secboot.4m.fd");
+    if !fs::metadata(&code).is_ok_and(|meta| meta.is_file()) {
+        return Err(format!(
+            "Не найдена Secure Boot прошивка: {}. Установи edk2-ovmf",
+            code.display()
+        ));
+    }
+    // Свежий шаблон: не копируем переменные и BootOrder уже установленной ОС.
+    let template = firmware_dir.join("OVMF_VARS.4m.fd");
+    if !fs::metadata(&template).is_ok_and(|meta| meta.is_file()) {
+        return Err(format!("Не найден исходный шаблон VARS: {}", template.display()));
+    }
+    let parent = registry.parent().ok_or("нет каталога состояния Velox")?;
+    let root = parent.join("vms");
+    private_dir(&root).map_err(|error| error.to_string())?;
+    let vm_dir = root.join(id);
+    private_dir(&vm_dir).map_err(|error| error.to_string())?;
+    let destination = vm_dir.join("OVMF_VARS.secboot.fd");
+    // Уникальное имя используется для предотвращения любой перезаписи.
+    if fs::symlink_metadata(&destination).is_ok() {
+        return Err(format!(
+            "Secure Boot NVRAM уже существует: {}. Не перезаписываем.",
+            destination.display()
+        ));
+    }
+    // Собственный временный путь также защищён от перезаписи.
+    let temp = vm_dir.join(format!("OVMF_VARS.secboot-{}.tmp", std::process::id()));
+    if fs::symlink_metadata(&temp).is_ok() {
+        return Err("временная NVRAM уже существует, создание отменено".into());
+    }
+    let output = std::process::Command::new("virt-fw-vars")
+        .arg("--input")
+        .arg(&template)
+        .arg("--output")
+        .arg(&temp)
+        .arg("--enroll-microsoft")
+        .arg("--secure-boot")
+        .output()
+        .map_err(|error| format!("Нужна утилита virt-fw-vars из пакета virt-firmware: {error}"))?;
+    if !output.status.success() {
+        let _ = fs::remove_file(&temp);
+        return Err(format!(
+            "Не удалось зарегистрировать ключи Microsoft: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let metadata = fs::symlink_metadata(&temp)
+        .map_err(|error| format!("Новая NVRAM не создана: {error}"))?;
+    if !metadata.file_type().is_file() || metadata.len() < 1024 * 1024 {
+        let _ = fs::remove_file(&temp);
+        return Err("virt-fw-vars создал некорректный образ UEFI NVRAM".into());
+    }
+    fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))
+        .map_err(|error| error.to_string())?;
+    // hard_link не заменяет существующий destination, даже при гонке.
+    let linked = fs::hard_link(&temp, &destination).map_err(|error| {
+        format!("Не удалось сохранить NVRAM без перезаписи: {error}")
+    });
+    let _ = fs::remove_file(&temp);
+    linked?;
+    Ok((code, destination))
+}
+
 /// Сериализует пути носителей для сохранения вместе с ВМ.
 fn media_json(media: &WindowsMedia) -> Value {
     json!({
@@ -833,6 +917,37 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("velox-store-{}-{stamp}", std::process::id()))
+    }
+
+    #[test]
+    fn secure_boot_prepare_requires_connected_media() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let machine = json!({
+            "id": "test", "name": "Windows", "guest": "windows",
+            "vcpus": 4, "memory_mib": 8192
+        });
+        store.handle(&json!({"command": "create", "machine": machine}));
+        let result = store.handle(&json!({"command": "secure-boot-prepare", "id": "test"}));
+        assert_eq!(result["ok"], false);
+        assert_eq!(store.machines["test"].secure_boot_enabled, false);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn secure_boot_setting_is_backward_compatible() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let machine = json!({
+            "id": "test", "name": "Windows", "guest": "windows",
+            "vcpus": 4, "memory_mib": 8192
+        });
+        store.handle(&json!({"command": "create", "machine": machine}));
+        assert!(!Store::open(path.clone()).unwrap().machines["test"].secure_boot_enabled);
+        let result = store.handle(&json!({"command": "secure-boot-disable", "id": "test"}));
+        assert_eq!(result["ok"], true);
+        assert!(!Store::open(path.clone()).unwrap().machines["test"].secure_boot_enabled);
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
