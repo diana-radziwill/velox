@@ -3,12 +3,16 @@
 //! Дочерние процессы живут, пока работает демон. После рестарта демона
 //! восстановление сессий пока не реализовано.
 
+use crate::swtpm::SwtpmProcess;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 use velox_domain::VmConfig;
-use velox_qemu::{Accelerator, QemuProcess, WindowsMedia, build_windows_command};
+use velox_qemu::{
+    Accelerator, QemuProcess, TpmEmulator, WindowsMedia, WindowsSecurity,
+    apply_windows_security, build_windows_command,
+};
 
 /// Тип запущенной сессии, чтобы тестовые команды не выключали Windows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,6 +25,8 @@ enum SessionKind {
 struct Session {
     kind: SessionKind,
     process: QemuProcess,
+    /// Процесс swtpm освобождается только после завершения QEMU.
+    _tpm: Option<SwtpmProcess>,
 }
 
 /// Владелец процессов QEMU на протяжении жизни пользовательского демона.
@@ -59,6 +65,7 @@ impl Supervisor {
             Session {
                 kind: SessionKind::Smoke,
                 process,
+                _tpm: None,
             },
         );
         Ok(())
@@ -71,7 +78,13 @@ impl Supervisor {
     ///
     /// # Ошибки
     /// Возвращает ошибку при отсутствии файлов, занятой ВМ или сбое QEMU.
-    pub fn start_windows(&mut self, config: &VmConfig, media: &WindowsMedia) -> Result<(), String> {
+    pub fn start_windows(
+        &mut self,
+        config: &VmConfig,
+        media: &WindowsMedia,
+        tpm2_enabled: bool,
+        state_dir: &Path,
+    ) -> Result<(), String> {
         if config.memory_mib < 4096 {
             return Err("Windows 11 требует не менее 4096 МиБ RAM".into());
         }
@@ -79,6 +92,22 @@ impl Supervisor {
         self.ensure_stopped(id)?;
         let mut command = build_windows_command(config, media, Accelerator::Kvm)
             .map_err(|error| error.to_string())?;
+        let tpm = if tpm2_enabled {
+            let process = SwtpmProcess::start(id, state_dir)?;
+            apply_windows_security(
+                &mut command,
+                &WindowsSecurity {
+                    secure_boot: false,
+                    tpm: Some(TpmEmulator {
+                        socket: process.socket().to_path_buf(),
+                    }),
+                },
+            )
+            .map_err(|error| error.to_string())?;
+            Some(process)
+        } else {
+            None
+        };
         // У демона нет зависимости от Wayland/DISPLAY; экран доступен через
         // приватный SPICE-сокет, без локального окна QEMU.
         command.args.extend([
@@ -97,6 +126,7 @@ impl Supervisor {
             Session {
                 kind: SessionKind::Windows,
                 process,
+                _tpm: tpm,
             },
         );
         Ok(())
@@ -322,6 +352,10 @@ mod tests {
             ovmf_vars: "".into(),
         };
         let mut supervisor = Supervisor::default();
-        assert!(supervisor.start_windows(&config, &media).is_err());
+        assert!(
+            supervisor
+                .start_windows(&config, &media, false, Path::new("/nonexistent"))
+                .is_err()
+        );
     }
 }
