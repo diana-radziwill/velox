@@ -161,7 +161,7 @@ impl NativeViewer {
 /// контейнером с четырьмя байтами на пиксель.
 fn render_image(frame: Frame) -> Option<Arc<RenderImage>> {
     let buffer = RgbaImage::from_raw(u32::from(frame.width), u32::from(frame.height), frame.bgra)?;
-    Some(Arc::new(RenderImage::new(ImageFrame::new(buffer))))
+    Some(Arc::new(RenderImage::new([ImageFrame::new(buffer)])))
 }
 
 /// Простейший keymap для установщика Windows и стандартного ввода.
