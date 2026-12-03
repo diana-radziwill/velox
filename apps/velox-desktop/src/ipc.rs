@@ -155,6 +155,27 @@ pub fn set_media(id: &str, paths: &MediaPaths) -> Result<(), String> {
     Ok(())
 }
 
+/// Пути созданных, но ещё не привязанных файлов ВМ.
+#[derive(Debug, Clone)]
+pub struct PreparedStorage {
+    pub disk: String,
+    pub ovmf_vars: String,
+}
+
+/// Создаёт новую QCOW2 и персональную NVRAM под состоянием демона.
+///
+/// Не изменяет привязанные носители до отдельного сохранения media-set.
+pub fn provision_storage(id: &str, size_gib: u32, vars_template: &str) -> Result<PreparedStorage, String> {
+    let reply = request_value(&json!({
+        "command": "media-provision",
+        "id": id, "size_gib": size_gib, "vars_template": vars_template
+    }))?;
+    Ok(PreparedStorage {
+        disk: reply["disk"].as_str().ok_or("Демон не вернул путь QCOW2")?.to_owned(),
+        ovmf_vars: reply["ovmf_vars"].as_str().ok_or("Демон не вернул путь OVMF_VARS")?.to_owned(),
+    })
+}
+
 /// Удаляет запись конфигурации в демоне, не трогая диски.
 pub fn delete_configuration(id: &str) -> Result<(), String> {
     request_value(&json!({"command": "delete", "id": id}))?;
