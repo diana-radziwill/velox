@@ -926,7 +926,10 @@ impl Render for Desktop {
                     )
                     .child(
                         div()
+                            .id("vm-details")
                             .flex_1()
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
                             .flex()
                             .flex_col()
                             .gap_4()
