@@ -525,12 +525,19 @@ impl Desktop {
 
     /// Назначает идентификаторы старой ВМ только после двух кликов.
     fn enroll_hardware(&mut self, cx: &mut Context<Self>) {
-        if self.action_busy || self.refreshing { return; }
-        let Some(vm) = self.machines.iter().find(|vm| Some(&vm.id) == self.selected.as_ref()) else {
+        if self.action_busy || self.refreshing {
+            return;
+        }
+        let Some(vm) = self
+            .machines
+            .iter()
+            .find(|vm| Some(&vm.id) == self.selected.as_ref())
+        else {
             return;
         };
         if vm.state != "stopped" || vm.hardware_identity.is_some() {
-            self.message = "Новые идентификаторы можно назначить только старой выключенной ВМ".into();
+            self.message =
+                "Новые идентификаторы можно назначить только старой выключенной ВМ".into();
             return;
         }
         let id = vm.id.clone();
@@ -544,20 +551,27 @@ impl Desktop {
         self.action_busy = true;
         self.active_operation = Some("Назначение постоянных аппаратных ID".into());
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { ipc::enroll_hardware(&id) }).await;
+            let result = cx
+                .background_spawn(async move { ipc::enroll_hardware(&id) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
                 this.active_operation = None;
                 match result {
                     Ok(()) => {
-                        this.message = "UUID, SMBIOS serial и MAC закреплены за ВМ для следующего запуска.".into();
+                        this.message =
+                            "UUID, SMBIOS serial и MAC закреплены за ВМ для следующего запуска."
+                                .into();
                         this.refresh(cx);
                     }
-                    Err(error) => this.message = format!("Не удалось назначить аппаратные ID: {error}"),
+                    Err(error) => {
+                        this.message = format!("Не удалось назначить аппаратные ID: {error}")
+                    }
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// Меняет Secure Boot с явным подтверждением создания новой NVRAM.
