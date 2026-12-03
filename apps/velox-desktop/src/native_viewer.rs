@@ -514,14 +514,16 @@ mod tests {
             bgra: vec![0, 0, 0, 255],
             published_at: Instant::now(),
             copy_duration: Duration::ZERO,
-        }).unwrap();
+        })
+        .unwrap();
         let new = render_image(Frame {
             width: 1,
             height: 1,
             bgra: vec![255, 0, 0, 255],
             published_at: Instant::now(),
             copy_duration: Duration::ZERO,
-        }).unwrap();
+        })
+        .unwrap();
         let mut current = Some(old.clone());
         let mut pending = Vec::new();
         if let Some(replaced) = current.replace(new) {
