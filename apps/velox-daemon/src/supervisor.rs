@@ -83,6 +83,7 @@ impl Supervisor {
         config: &VmConfig,
         media: &WindowsMedia,
         tpm2_enabled: bool,
+        secure_boot_enabled: bool,
         state_dir: &Path,
     ) -> Result<(), String> {
         if config.memory_mib < 4096 {
@@ -93,21 +94,22 @@ impl Supervisor {
         let mut command = build_windows_command(config, media, Accelerator::Kvm)
             .map_err(|error| error.to_string())?;
         let tpm = if tpm2_enabled {
-            let process = SwtpmProcess::start(id, state_dir)?;
+            Some(SwtpmProcess::start(id, state_dir)?)
+        } else {
+            None
+        };
+        if secure_boot_enabled || tpm.is_some() {
             apply_windows_security(
                 &mut command,
                 &WindowsSecurity {
-                    secure_boot: false,
-                    tpm: Some(TpmEmulator {
+                    secure_boot: secure_boot_enabled,
+                    tpm: tpm.as_ref().map(|process| TpmEmulator {
                         socket: process.socket().to_path_buf(),
                     }),
                 },
             )
             .map_err(|error| error.to_string())?;
-            Some(process)
-        } else {
-            None
-        };
+        }
         // У демона нет зависимости от Wayland/DISPLAY; экран доступен через
         // приватный SPICE-сокет, без локального окна QEMU.
         command.args.extend([
@@ -354,7 +356,7 @@ mod tests {
         let mut supervisor = Supervisor::default();
         assert!(
             supervisor
-                .start_windows(&config, &media, false, Path::new("/nonexistent"))
+                .start_windows(&config, &media, false, false, Path::new("/nonexistent"))
                 .is_err()
         );
     }
