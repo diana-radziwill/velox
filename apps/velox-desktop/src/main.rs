@@ -1155,6 +1155,33 @@ impl Render for Desktop {
                                     |vm| format!("Состояние: {}", vm_state::label(&vm.state)),
                                 ),
                             ))
+                            .when_some(
+                                selected_vm
+                                    .as_ref()
+                                    .and_then(|vm| vm.status_error.clone()),
+                                |panel, error| {
+                                    panel.child(
+                                        div()
+                                            .id("vm-qmp-warning")
+                                            .w_full()
+                                            .min_w(px(0.))
+                                            .p_3()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(rgb(STROKE))
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child("QMP не отвечает. Это не означает, что Windows выключена.")
+                                            .children(
+                                                ipc::wrap_report_line(&error, 52)
+                                                    .into_iter()
+                                                    .map(|line| div().min_w(px(0.)).text_sm().child(line)),
+                                            )
+                                            .child("Можно попробовать открыть Viewer. Не запускай ВМ повторно и не выключай принудительно.")
+                                    )
+                                },
+                            )
                             .child(div().text_sm().text_color(rgb(MUTED)).child(
                                 selected_vm.as_ref().map_or_else(
                                     || "Нет выбранной конфигурации".to_owned(),
