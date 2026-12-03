@@ -62,7 +62,10 @@ pub enum Input {
         down: bool,
     },
     /// RFB ExtendedDesktopSize: запрос гостю, не гарантия изменения режима.
-    Resize { width: u16, height: u16 },
+    Resize {
+        width: u16,
+        height: u16,
+    },
 }
 
 /// Статус последнего запроса разрешения: не равнозначен изменению режима Windows.
@@ -120,12 +123,15 @@ impl Viewer {
             write_input(input_writer, input_rx, input_pointer);
         });
         thread::spawn(move || {
-            if let Err(error) =
-                read_frames_with_size(
-                    socket, &writer, &producer, &received_counter,
-                    &reader_resize_status, width, height
-                )
-            {
+            if let Err(error) = read_frames_with_size(
+                socket,
+                &writer,
+                &producer,
+                &received_counter,
+                &reader_resize_status,
+                width,
+                height,
+            ) {
                 publish(&producer, Event::Disconnected(error.to_string()));
             }
         });
@@ -258,10 +264,7 @@ fn handshake(stream: &mut UnixStream) -> io::Result<(u16, u16)> {
     stream.write_all(&BGRX_PIXEL_FORMAT)?;
     // Raw (0), DesktopSize (-223) и ExtendedDesktopSize (-308).
     stream.write_all(&[
-        2, 0, 0, 3,
-        0, 0, 0, 0,
-        255, 255, 255, 33,
-        255, 255, 254, 204,
+        2, 0, 0, 3, 0, 0, 0, 0, 255, 255, 255, 33, 255, 255, 254, 204,
     ])?;
     request_frame(stream, width, height, false)?;
     Ok((width, height))
@@ -564,9 +567,13 @@ mod tests {
     #[test]
     fn builds_extended_desktop_resize_request() {
         assert_eq!(
-            encode_input(Input::Resize { width: 1280, height: 800 }),
-            [251, 0, 5, 0, 3, 32, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-             5, 0, 3, 32, 0, 0, 0, 0]
+            encode_input(Input::Resize {
+                width: 1280,
+                height: 800
+            }),
+            [
+                251, 0, 5, 0, 3, 32, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 3, 32, 0, 0, 0, 0
+            ]
         );
     }
 
@@ -574,12 +581,21 @@ mod tests {
     fn tracks_resize_confirmation_and_rejection() {
         let slot = Mutex::new(Some(ResizeStatus::Requested(1200, 800)));
         update_resize_status(&slot, 1280, 800, false);
-        assert_eq!(*slot.lock().unwrap(), Some(ResizeStatus::Requested(1200, 800)));
+        assert_eq!(
+            *slot.lock().unwrap(),
+            Some(ResizeStatus::Requested(1200, 800))
+        );
         update_resize_status(&slot, 1200, 800, false);
-        assert_eq!(*slot.lock().unwrap(), Some(ResizeStatus::Applied(1200, 800)));
+        assert_eq!(
+            *slot.lock().unwrap(),
+            Some(ResizeStatus::Applied(1200, 800))
+        );
         *slot.lock().unwrap() = Some(ResizeStatus::Requested(1600, 900));
         update_resize_status(&slot, 1280, 800, true);
-        assert_eq!(*slot.lock().unwrap(), Some(ResizeStatus::Rejected(1600, 900)));
+        assert_eq!(
+            *slot.lock().unwrap(),
+            Some(ResizeStatus::Rejected(1600, 900))
+        );
     }
 
     #[test]
