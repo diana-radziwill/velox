@@ -55,6 +55,8 @@ struct Desktop {
     preflight_report: Option<Vec<String>>,
     /// Двойное подтверждение замены UEFI NVRAM для Secure Boot.
     pending_secure_boot: Option<String>,
+    /// Двойное подтверждение смены SMBIOS/MAC у старой выключенной ВМ.
+    pending_hardware_enroll: Option<String>,
     /// ID ВМ, для которой пользователь подтвердит опасную остановку.
     pending_force_stop: Option<String>,
     /// Двухшаговое подтверждение удаления только записи конфигурации.
@@ -90,6 +92,7 @@ impl Desktop {
             security_result: None,
             preflight_report: None,
             pending_secure_boot: None,
+            pending_hardware_enroll: None,
             pending_force_stop: None,
             pending_delete: None,
             creating: false,
@@ -520,6 +523,43 @@ impl Desktop {
         .detach();
     }
 
+    /// Назначает идентификаторы старой ВМ только после двух кликов.
+    fn enroll_hardware(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy || self.refreshing { return; }
+        let Some(vm) = self.machines.iter().find(|vm| Some(&vm.id) == self.selected.as_ref()) else {
+            return;
+        };
+        if vm.state != "stopped" || vm.hardware_identity.is_some() {
+            self.message = "Новые идентификаторы можно назначить только старой выключенной ВМ".into();
+            return;
+        }
+        let id = vm.id.clone();
+        if self.pending_hardware_enroll.as_deref() != Some(&id) {
+            self.pending_hardware_enroll = Some(id);
+            self.message = "Подтверди смену виртуального оборудования: это может изменить привязки активации Windows и не гарантирует устранения Autopilot.".into();
+            cx.notify();
+            return;
+        }
+        self.pending_hardware_enroll = None;
+        self.action_busy = true;
+        self.active_operation = Some("Назначение постоянных аппаратных ID".into());
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { ipc::enroll_hardware(&id) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                this.active_operation = None;
+                match result {
+                    Ok(()) => {
+                        this.message = "UUID, SMBIOS serial и MAC закреплены за ВМ для следующего запуска.".into();
+                        this.refresh(cx);
+                    }
+                    Err(error) => this.message = format!("Не удалось назначить аппаратные ID: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     /// Меняет Secure Boot с явным подтверждением создания новой NVRAM.
     fn toggle_secure_boot(&mut self, cx: &mut Context<Self>) {
         if self.action_busy || self.refreshing {
@@ -852,6 +892,7 @@ impl Render for Desktop {
         let preflight_report = self.preflight_report.clone();
         let security_result = self.security_result.clone();
         let pending_secure_boot = self.pending_secure_boot.clone();
+        let pending_hardware_enroll = self.pending_hardware_enroll.clone();
         let pending_force_stop = self.pending_force_stop.clone();
         let busy = self.action_busy;
         let creating = self.creating;
@@ -1233,6 +1274,56 @@ impl Render for Desktop {
                                                 .text_sm()
                                                 .child(line)
                                         }))
+                                )
+                            })
+                            .when_some(selected_vm.clone(), |panel, vm| {
+                                let legacy = vm.hardware_identity.is_none();
+                                let hardware = vm.hardware_identity.clone();
+                                panel.child(
+                                    div()
+                                        .id("vm-hardware-identity")
+                                        .w_full()
+                                        .min_w(px(0.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .p_3()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgb(STROKE))
+                                        .child("Идентификаторы виртуального оборудования")
+                                        .child(
+                                            div().text_sm().text_color(rgb(MUTED)).child(if legacy {
+                                                "Старая ВМ: Velox не задавал UUID, серийный номер и MAC; QEMU выбирал значения по умолчанию.".to_owned()
+                                            } else {
+                                                "Постоянные идентификаторы закреплены в реестре Velox.".to_owned()
+                                            })
+                                        )
+                                        .when_some(hardware, |box_el, identity| {
+                                            box_el
+                                                .child(div().text_sm().child(format!("UUID: {}", identity.uuid)))
+                                                .child(div().text_sm().child(format!("SMBIOS: {}", identity.serial)))
+                                                .child(div().text_sm().child(format!("MAC: {}", identity.mac)))
+                                        })
+                                        .when(legacy && vm.state == "stopped", |box_el| {
+                                            box_el.child(
+                                                div().id("vm-enroll-hardware")
+                                                    .p_2()
+                                                    .bg(rgb(BACKGROUND))
+                                                    .child(if pending_hardware_enroll.as_deref() == Some(vm.id.as_str()) {
+                                                        "Подтвердить изменение ID этой ВМ"
+                                                    } else {
+                                                        "Создать постоянные ID для этой ВМ"
+                                                    })
+                                                    .when(!busy, |button| button.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                                        this.enroll_hardware(cx);
+                                                        cx.notify();
+                                                    })))
+                                            )
+                                        })
+                                        .child(div().text_sm().text_color(rgb(MUTED)).child(
+                                            "Назначение ID не удаляет корпоративную регистрацию Windows Autopilot."
+                                        ))
                                 )
                             })
                             .when(selected_state == "stopped" && !creating, |panel| {
