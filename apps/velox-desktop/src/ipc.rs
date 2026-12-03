@@ -105,6 +105,14 @@ pub fn create_windows(id: &str, name: &str, vcpus: u16, memory_mib: u64) -> Resu
     Ok(())
 }
 
+/// Сохраняет новые ресурсы выключенной ВМ через демон.
+pub fn update_resources(id: &str, vcpus: u16, memory_mib: u64) -> Result<(), String> {
+    request_value(&json!({
+        "command": "update", "id": id, "vcpus": vcpus, "memory_mib": memory_mib
+    }))?;
+    Ok(())
+}
+
 /// Удаляет запись конфигурации в демоне, не трогая диски.
 pub fn delete_configuration(id: &str) -> Result<(), String> {
     request_value(&json!({"command": "delete", "id": id}))?;
