@@ -30,6 +30,14 @@ impl MediaPaths {
     }
 }
 
+/// Идентификаторы оборудования, закреплённые за конкретной ВМ.
+#[derive(Debug, Clone)]
+pub struct HardwareIdentity {
+    pub uuid: String,
+    pub serial: String,
+    pub mac: String,
+}
+
 /// Облегчённое описание ВМ для списка и команд UI.
 #[derive(Debug, Clone)]
 pub struct Machine {
@@ -43,6 +51,7 @@ pub struct Machine {
     pub media: Option<MediaPaths>,
     pub tpm2_enabled: bool,
     pub secure_boot_enabled: bool,
+    pub hardware_identity: Option<HardwareIdentity>,
 }
 
 /// Собирает путь к приватному IPC-сокету пользовательского демона.
@@ -285,6 +294,14 @@ pub fn windows_preflight(id: &str) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
+/// По явному подтверждению закрепляет ID за старой выключенной ВМ.
+///
+/// Использовать только после оценки влияния смены идентичности Windows.
+pub fn enroll_hardware(id: &str) -> Result<(), String> {
+    request_value(&json!({"command": "hardware-enroll", "id": id}))?;
+    Ok(())
+}
+
 /// Удаляет запись конфигурации в демоне, не трогая диски.
 pub fn delete_configuration(id: &str) -> Result<(), String> {
     request_value(&json!({"command": "delete", "id": id}))?;
@@ -308,6 +325,13 @@ pub fn list() -> Result<Vec<Machine>, String> {
             status_error: None,
             tpm2_enabled: record["tpm2_enabled"].as_bool().unwrap_or(false),
             secure_boot_enabled: record["secure_boot_enabled"].as_bool().unwrap_or(false),
+            hardware_identity: record.get("hardware_identity").and_then(|value| {
+                Some(HardwareIdentity {
+                    uuid: value["uuid"].as_str()?.to_owned(),
+                    serial: value["serial"].as_str()?.to_owned(),
+                    mac: value["mac"].as_str()?.to_owned(),
+                })
+            }),
             media: record.get("media").and_then(|media| {
                 Some(MediaPaths {
                     disk: media["disk"].as_str()?.to_owned(),
