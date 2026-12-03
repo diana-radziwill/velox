@@ -6,6 +6,7 @@
 compile_error!("velox-daemon поддерживает только Linux");
 
 mod supervisor;
+mod swtpm;
 
 use supervisor::Supervisor;
 
@@ -110,6 +111,8 @@ fn vm_json(vm: &VmConfig) -> Value {
 struct SavedVm {
     config: VmConfig,
     media: Option<WindowsMedia>,
+    /// Включённый пользователем TPM 2.0, по умолчанию выключен.
+    tpm2_enabled: bool,
 }
 
 /// Читает абсолютные пути к файлам ВМ из запроса.
@@ -173,6 +176,7 @@ fn saved_json(saved: &SavedVm) -> Value {
     if let Some(media) = &saved.media {
         result["media"] = media_json(media);
     }
+    result["tpm2_enabled"] = json!(saved.tpm2_enabled);
     result
 }
 
@@ -204,9 +208,10 @@ impl Store {
                 } else {
                     None
                 };
+                let tpm2_enabled = entry["tpm2_enabled"].as_bool().unwrap_or(false);
                 if store
                     .machines
-                    .insert(vm.id.0.clone(), SavedVm { config: vm, media })
+                    .insert(vm.id.0.clone(), SavedVm { config: vm, media, tpm2_enabled })
                     .is_some()
                 {
                     return Err("найден повторный ID в хранилище".into());
@@ -259,6 +264,7 @@ impl Store {
                         SavedVm {
                             config: vm,
                             media: None,
+                            tpm2_enabled: false,
                         },
                     );
                     if let Err(error) = self.persist() {
@@ -341,6 +347,78 @@ impl Store {
                 // Удаляется только запись в machines.json. ISO, QCOW2 и OVMF
                 // остаются на диске пользователя во избежание потери данных.
                 json!({"ok": true, "id": id, "files_preserved": true})
+            }
+            Some("security-set") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                let Some(enabled) = request["tpm2_enabled"].as_bool() else {
+                    return json!({"ok": false, "error": "требуется tpm2_enabled: true или false"});
+                };
+                let Some(vm) = self.machines.get(id) else {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                };
+                if vm.config.guest != GuestOs::Windows {
+                    return json!({"ok": false, "error": "TPM доступен только для Windows"});
+                }
+                if self.supervisor.status(id).as_deref() != Ok("stopped") {
+                    return json!({"ok": false, "error": "изменять TPM можно только у выключенной ВМ"});
+                }
+                let previous = vm.tpm2_enabled;
+                if let Some(vm) = self.machines.get_mut(id) {
+                    vm.tpm2_enabled = enabled;
+                }
+                if let Err(error) = self.persist() {
+                    if let Some(vm) = self.machines.get_mut(id) {
+                        vm.tpm2_enabled = previous;
+                    }
+                    return json!({"ok": false, "error": error.to_string()});
+                }
+                json!({"ok": true, "tpm2_enabled": enabled})
+            }
+            Some("windows-preflight") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                let Some(vm) = self.machines.get(id) else {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                };
+                let mut errors = Vec::<String>::new();
+                let mut warnings = Vec::<String>::new();
+                if vm.config.vcpus < 2 || vm.config.memory_mib < 4096 {
+                    errors.push("Windows 11: требуется не менее 2 vCPU и 4 ГиБ RAM".into());
+                }
+                if let Some(media) = &vm.media {
+                    if let Err(error) = validate_media_files(media) {
+                        errors.push(error);
+                    }
+                    if !media.ovmf_code.to_string_lossy().contains("secboot") {
+                        warnings.push("Выбранная OVMF_CODE не заявляет поддержку Secure Boot".into());
+                    }
+                    warnings.push("Secure Boot не подтверждён: ключи PK/KEK/db в OVMF_VARS не проверены".into());
+                } else {
+                    errors.push("Не подключены ISO, QCOW2, OVMF_CODE и OVMF_VARS".into());
+                }
+                if !Path::new("/dev/kvm").exists() {
+                    errors.push("Хост не предоставляет /dev/kvm".into());
+                }
+                if !vm.tpm2_enabled {
+                    warnings.push("TPM 2.0 отключён для этой ВМ".into());
+                } else if std::process::Command::new("swtpm")
+                    .arg("--version")
+                    .output()
+                    .is_err()
+                {
+                    errors.push("TPM включён, но swtpm не найден в PATH".into());
+                }
+                json!({
+                    "ok": true,
+                    "ready_for_test": errors.is_empty(),
+                    "errors": errors,
+                    "warnings": warnings,
+                    "tpm2_enabled": vm.tpm2_enabled,
+                    "secure_boot_verified": false
+                })
             }
             Some("media-provision") => {
                 let Some(id) = request["id"].as_str() else {
@@ -513,8 +591,11 @@ impl Store {
                         if saved.config.guest != GuestOs::Windows {
                             Err("в этом этапе поддерживается только Windows".into())
                         } else if let Some(media) = &saved.media {
-                            self.supervisor
-                                .start_windows(&saved.config, media)
+                            let state = self.path.parent()
+                                .ok_or("нет каталога состояния Velox")
+                                .map(|path| path.to_path_buf());
+                            state.and_then(|state| self.supervisor
+                                .start_windows(&saved.config, media, saved.tpm2_enabled, &state))
                                 .map(|()| "prelaunch".into())
                         } else {
                             Err("сначала настрой носители через vm-media-set".into())
