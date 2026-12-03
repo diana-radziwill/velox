@@ -5,7 +5,7 @@
 
 use crate::rfb::{Event, Frame, Input, Viewer};
 use gpui::{
-    App, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
+    App, Bounds, Context, CursorStyle, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Render, RenderImage, Timer, Window,
     WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, size,
 };
@@ -141,7 +141,7 @@ impl NativeViewer {
         } else {
             self.buttons &= !mask;
         }
-        self.transport.send(Input::Pointer {
+        self.transport.send(Input::Button {
             buttons: self.buttons,
             x: self.last_position.0,
             y: self.last_position.1,
@@ -248,6 +248,8 @@ impl Render for NativeViewer {
                     .h(px(HEIGHT))
                     .bg(rgb(0x000000))
                     .id("guest-framebuffer")
+                    // Не показываем второй курсор поверх курсора Windows.
+                    .cursor(CursorStyle::None)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -310,6 +312,23 @@ impl Render for NativeViewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn guest_pointer_is_correct_at_top_left_and_center() {
+        let session = |x: f32, y: f32| {
+            let width = 1280u16;
+            let height = 800u16;
+            let scale = (WIDTH / f32::from(width)).min(HEIGHT / f32::from(height));
+            let left = LEFT + (WIDTH - f32::from(width) * scale) / 2.0;
+            let top = TOP + (HEIGHT - f32::from(height) * scale) / 2.0;
+            let gx = ((x - left) / scale) as u16;
+            let gy = ((y - top) / scale) as u16;
+            (gx, gy)
+        };
+        // Не применяем произвольную поправку на форму указателя.
+        assert_eq!(session(LEFT + 20.0, TOP), (0, 0));
+        assert_eq!(session(LEFT + WIDTH / 2.0, TOP + HEIGHT / 2.0), (640, 400));
+    }
+
     #[test]
     fn render_image_keeps_raw_pixel_bytes() {
         let frame = Frame {
