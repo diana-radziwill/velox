@@ -759,14 +759,23 @@ impl Store {
                         return json!({"ok": false, "error": "диск или UEFI VARS уже назначен другой ВМ"});
                     }
                 }
-                let previous = self
-                    .machines
-                    .get_mut(id)
-                    .and_then(|vm| vm.media.replace(media));
-                if let Err(error) = self.persist() {
-                    if let Some(saved) = self.machines.get_mut(id) {
-                        saved.media = previous;
+                let previous = self.machines[id].clone();
+                if let Some(vm) = self.machines.get_mut(id) {
+                    let changed = vm.media.as_ref().is_none_or(|old| {
+                        old.disk != media.disk
+                            || old.installer_iso != media.installer_iso
+                            || old.ovmf_code != media.ovmf_code
+                            || old.ovmf_vars != media.ovmf_vars
+                    });
+                    vm.media = Some(media);
+                    if changed {
+                        // Альтернативная UEFI-пара уже относится к прежней
+                        // конфигурации и не должна подменять новый диск/ISO.
+                        vm.alternate_firmware_media = None;
                     }
+                }
+                if let Err(error) = self.persist() {
+                    self.machines.insert(id.to_owned(), previous);
                     return json!({"ok": false, "error": error.to_string()});
                 }
                 json!({"ok": true, "id": id})
@@ -962,6 +971,54 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("velox-store-{}-{stamp}", std::process::id()))
+    }
+
+    #[test]
+    fn secure_boot_disable_restores_original_firmware_and_reenable_reuses_vars() {
+        let path = test_path();
+        let folder = test_path();
+        fs::create_dir(&folder).unwrap();
+        let files = ["disk.qcow2", "win.iso", "OVMF_CODE.4m.fd",
+            "OVMF_VARS.4m.fd", "OVMF_CODE.secboot.4m.fd", "OVMF_VARS.secboot.fd"];
+        for file in files {
+            fs::write(folder.join(file), b"test").unwrap();
+        }
+        let original = WindowsMedia {
+            disk: folder.join("disk.qcow2"),
+            installer_iso: folder.join("win.iso"),
+            ovmf_code: folder.join("OVMF_CODE.4m.fd"),
+            ovmf_vars: folder.join("OVMF_VARS.4m.fd"),
+        };
+        let prepared = WindowsMedia {
+            ovmf_code: folder.join("OVMF_CODE.secboot.4m.fd"),
+            ovmf_vars: folder.join("OVMF_VARS.secboot.fd"),
+            ..original.clone()
+        };
+        let mut store = Store::open(path.clone()).unwrap();
+        store.handle(&json!({"command": "create", "machine": {
+            "id": "test", "name": "Windows", "guest": "windows",
+            "vcpus": 4, "memory_mib": 8192
+        }}));
+        {
+            let vm = store.machines.get_mut("test").unwrap();
+            vm.media = Some(prepared.clone());
+            vm.alternate_firmware_media = Some(original.clone());
+            vm.secure_boot_enabled = true;
+        }
+        store.persist().unwrap();
+        let disabled = store.handle(&json!({"command": "secure-boot-disable", "id": "test"}));
+        assert_eq!(disabled["ok"], true);
+        let reopened = Store::open(path.clone()).unwrap();
+        assert!(!reopened.machines["test"].secure_boot_enabled);
+        assert_eq!(reopened.machines["test"].media.as_ref().unwrap().ovmf_vars, original.ovmf_vars);
+        let enabled = store.handle(&json!({"command": "secure-boot-prepare", "id": "test"}));
+        assert_eq!(enabled["ok"], true);
+        assert_eq!(enabled["reused"], true);
+        let reopened = Store::open(path.clone()).unwrap();
+        assert!(reopened.machines["test"].secure_boot_enabled);
+        assert_eq!(reopened.machines["test"].media.as_ref().unwrap().ovmf_vars, prepared.ovmf_vars);
+        fs::remove_dir_all(folder).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
