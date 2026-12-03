@@ -40,7 +40,10 @@ impl WindowsIdentity {
             && correct_mac
             && self.serial.len() >= 4
             && self.serial.len() <= 40
-            && self.serial.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && self
+                .serial
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     }
 }
 
