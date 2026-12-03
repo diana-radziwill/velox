@@ -373,8 +373,15 @@ impl Store {
                 {
                     return json!({"ok": false, "error": "шаблон OVMF_VARS не существует"});
                 }
-                // Создаём файлы только под приватным state-dir Velox. Имя
-                // каталога берём из уже проверенного идентификатора VmId.
+                // Реестр допускает более свободные ID, но в файловых путях
+                // нельзя использовать "..", "/", Unicode-разделители и т.п.
+                if id.is_empty()
+                    || id.len() > 64
+                    || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                {
+                    return json!({"ok": false, "error": "ID непригоден для имени каталога ВМ"});
+                }
+                // Создаём носители исключительно под приватным state-dir Velox.
                 let Some(parent) = self.path.parent() else {
                     return json!({"ok": false, "error": "нет каталога состояния Velox"});
                 };
@@ -388,7 +395,7 @@ impl Store {
                 }
                 let disk = destination.join("system.qcow2");
                 let vars = destination.join("OVMF_VARS.fd");
-                if disk.exists() || vars.exists() {
+                if fs::symlink_metadata(&disk).is_ok() || fs::symlink_metadata(&vars).is_ok() {
                     return json!({
                         "ok": false,
                         "error": "носители этой ВМ уже существуют; перезапись запрещена"
@@ -633,6 +640,26 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("velox-store-{}-{stamp}", std::process::id()))
+    }
+
+    #[test]
+    fn provisioning_rejects_directory_traversal_in_id() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let machine = json!({
+            "id": "../unsafe", "name": "Unsafe", "guest": "windows",
+            "vcpus": 4, "memory_mib": 8192
+        });
+        store.handle(&json!({"command": "create", "machine": machine}));
+        let template = test_path();
+        fs::write(&template, b"firmware").unwrap();
+        let result = store.handle(&json!({
+            "command": "media-provision", "id": "../unsafe",
+            "size_gib": 80, "vars_template": template
+        }));
+        assert_eq!(result["ok"], false);
+        fs::remove_file(template).unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
