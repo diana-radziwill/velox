@@ -7,7 +7,7 @@
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -41,6 +41,8 @@ pub enum Event {
 /// События ввода, не зависящие от GPUI.
 pub enum Input {
     Pointer { buttons: u8, x: u16, y: u16 },
+    /// Изменение кнопок не объединяется с движением: нельзя терять клики.
+    Button { buttons: u8, x: u16, y: u16 },
     Key { keysym: u32, down: bool },
 }
 
@@ -50,6 +52,8 @@ pub struct Viewer {
     /// Одно место под последний кадр; устаревшие кадры не накапливаются.
     events: Arc<Mutex<Option<Event>>>,
     input: Sender<Input>,
+    /// Только актуальное движение мыши, без накопления старых позиций.
+    pointer: Arc<Mutex<Option<Input>>>,
     shutdown: UnixStream,
 }
 
@@ -73,11 +77,13 @@ impl Viewer {
         // Иначе два независимых write_all могут перемешать байты RFB-сообщений.
         let writer = Arc::new(Mutex::new(input_socket));
         let (input_tx, input_rx) = mpsc::channel();
+        let pointer = Arc::new(Mutex::new(None));
         let events = Arc::new(Mutex::new(None));
         let producer = Arc::clone(&events);
         let input_writer = Arc::clone(&writer);
+        let input_pointer = Arc::clone(&pointer);
         thread::spawn(move || {
-            write_input(input_writer, input_rx);
+            write_input(input_writer, input_rx, input_pointer);
         });
         thread::spawn(move || {
             if let Err(error) = read_frames_with_size(socket, &writer, &producer, width, height) {
@@ -87,6 +93,7 @@ impl Viewer {
         Ok(Self {
             events,
             input: input_tx,
+            pointer,
             shutdown,
         })
     }
@@ -98,7 +105,16 @@ impl Viewer {
 
     /// Направляет событие ввода в фоновый поток отправки.
     pub fn send(&self, input: Input) {
-        let _ = self.input.send(input);
+        match input {
+            Input::Pointer { .. } => {
+                if let Ok(mut latest) = self.pointer.lock() {
+                    *latest = Some(input);
+                }
+            }
+            Input::Button { .. } | Input::Key { .. } => {
+                let _ = self.input.send(input);
+            }
+        }
     }
 }
 
@@ -290,28 +306,65 @@ fn read_frames_with_size(
     }
 }
 
-/// Кодирует движения мыши и X11 keysyms в RFB client messages.
-fn write_input(stream: Arc<Mutex<UnixStream>>, inputs: Receiver<Input>) {
-    while let Ok(input) = inputs.recv() {
-        let packet = match input {
-            Input::Pointer { buttons, x, y } => {
-                let mut p = vec![5, buttons];
-                p.extend(x.to_be_bytes());
-                p.extend(y.to_be_bytes());
-                p
+/// Сериализует события ввода в одном потоке; движение мыши не копится в очереди.
+fn write_input(
+    stream: Arc<Mutex<UnixStream>>,
+    inputs: Receiver<Input>,
+    pointer: Arc<Mutex<Option<Input>>>,
+) {
+    loop {
+        // Отправляем самое свежее положение, а не все промежуточные события.
+        if let Some(position) = take_latest_pointer(&pointer) {
+            if send_input(&stream, position).is_err() {
+                break;
             }
-            Input::Key { keysym, down } => {
-                let mut p = vec![4, u8::from(down), 0, 0];
-                p.extend(keysym.to_be_bytes());
-                p
+        }
+        match inputs.recv_timeout(Duration::from_millis(2)) {
+            Ok(command) => {
+                // Перед кнопкой или клавишей отправляем последнее движение,
+                // чтобы клики соответствовали актуальным координатам.
+                if let Some(position) = take_latest_pointer(&pointer) {
+                    if send_input(&stream, position).is_err() {
+                        break;
+                    }
+                }
+                if send_input(&stream, command).is_err() {
+                    break;
+                }
             }
-        };
-        // Одна блокировка покрывает весь пакет, а не отдельные write-вызовы.
-        let Ok(mut output) = stream.lock() else {
-            break;
-        };
-        if output.write_all(&packet).is_err() {
-            break;
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+/// Забирает последнее движение без удержания блокировки во время I/O.
+fn take_latest_pointer(slot: &Mutex<Option<Input>>) -> Option<Input> {
+    slot.lock().ok()?.take()
+}
+
+/// Сохраняет границы сообщения RFB при параллельной работе reader/writer.
+fn send_input(stream: &Mutex<UnixStream>, input: Input) -> io::Result<()> {
+    let packet = encode_input(input);
+    let mut output = stream
+        .lock()
+        .map_err(|_| protocol_error("RFB writer недоступен"))?;
+    output.write_all(&packet)
+}
+
+/// Преобразует один ввод в сообщение протокола RFB.
+fn encode_input(input: Input) -> Vec<u8> {
+    match input {
+        Input::Pointer { buttons, x, y } | Input::Button { buttons, x, y } => {
+            let mut packet = vec![5, buttons];
+            packet.extend(x.to_be_bytes());
+            packet.extend(y.to_be_bytes());
+            packet
+        }
+        Input::Key { keysym, down } => {
+            let mut packet = vec![4, u8::from(down), 0, 0];
+            packet.extend(keysym.to_be_bytes());
+            packet
         }
     }
 }
@@ -319,6 +372,34 @@ fn write_input(stream: Arc<Mutex<UnixStream>>, inputs: Receiver<Input>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn coalesces_pointer_motion_to_latest_position() {
+        let slot = Mutex::new(None);
+        *slot.lock().unwrap() = Some(Input::Pointer { buttons: 0, x: 10, y: 20 });
+        *slot.lock().unwrap() = Some(Input::Pointer { buttons: 0, x: 90, y: 80 });
+        assert!(matches!(
+            take_latest_pointer(&slot),
+            Some(Input::Pointer { buttons: 0, x: 90, y: 80 })
+        ));
+        assert!(take_latest_pointer(&slot).is_none());
+    }
+
+    #[test]
+    fn button_and_keyboard_rfb_packets() {
+        assert_eq!(
+            encode_input(Input::Button { buttons: 1, x: 258, y: 513 }),
+            [5, 1, 1, 2, 2, 1]
+        );
+        assert_eq!(
+            encode_input(Input::Button { buttons: 0, x: 258, y: 513 }),
+            [5, 0, 1, 2, 2, 1]
+        );
+        assert_eq!(
+            encode_input(Input::Key { keysym: 0xff0d, down: true }),
+            [4, 1, 0, 0, 0, 0, 0xff, 0x0d]
+        );
+    }
+
     #[test]
     fn rejects_too_large_frame() {
         assert!(check_dimensions(4000, 3000).is_err());
