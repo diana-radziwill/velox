@@ -10,8 +10,8 @@ use std::path::Path;
 use std::time::Duration;
 use velox_domain::VmConfig;
 use velox_qemu::{
-    Accelerator, QemuProcess, TpmEmulator, WindowsMedia, WindowsSecurity,
-    apply_windows_security, build_windows_command,
+    Accelerator, QemuProcess, TpmEmulator, WindowsMedia, WindowsSecurity, apply_windows_security,
+    build_windows_command,
 };
 
 /// Тип запущенной сессии, чтобы тестовые команды не выключали Windows.
