@@ -3,7 +3,7 @@
 //! Получает кадры от локального RFB transport, без remote-viewer.
 //! Принимает BGRA8 кадры и передаёт их GPUI без PNG encode/decode.
 
-use crate::rfb::{Event, Frame, Input, Viewer};
+use crate::rfb::{Event, Frame, Input, ResizeStatus, Viewer};
 use gpui::{
     App, Bounds, Context, CursorStyle, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Render, RenderImage,
@@ -36,6 +36,14 @@ impl Viewport {
             width: (window_width - 2.0 * VIEWPORT_MARGIN).max(1.0),
             height: (window_height - HEADER_HEIGHT - VIEWPORT_MARGIN - FOOTER_HEIGHT).max(1.0),
         }
+    }
+
+    /// Возвращает безопасный размер запроса, сохраняя соотношение сторон окна.
+    fn requested_resolution(self) -> (u16, u16) {
+        let fit = (2560.0 / self.width).min(1600.0 / self.height).min(1.0);
+        let w = (self.width * fit).round().clamp(640.0, 2560.0) as u16;
+        let h = (self.height * fit).round().clamp(480.0, 1600.0) as u16;
+        (w & !1, h & !1)
     }
 
     /// Преобразует координаты окна в координаты гостя, исключая letterbox-поля.
@@ -93,6 +101,9 @@ pub struct NativeViewer {
     buttons: u8,
     last_position: (u16, u16),
     viewport: Viewport,
+    resize_changed_at: Instant,
+    pending_resolution: Option<(u16, u16)>,
+    last_requested_resolution: Option<(u16, u16)>,
     status: String,
     metrics_started: Instant,
     received_at_start: u64,
@@ -133,6 +144,19 @@ impl NativeViewer {
                             }
                             cx.notify();
                         }
+                        // После окончания drag-resize отправляем только один запрос.
+                        if let Some((width, height)) = viewer.pending_resolution {
+                            if viewer.resize_changed_at.elapsed() >= Duration::from_millis(700) {
+                                viewer.pending_resolution = None;
+                                if viewer.width > 0 && viewer.height > 0
+                                    && (viewer.width, viewer.height) != (width, height)
+                                    && viewer.last_requested_resolution != Some((width, height))
+                                    && viewer.transport.request_resize(width, height)
+                                {
+                                    viewer.last_requested_resolution = Some((width, height));
+                                }
+                            }
+                        }
                         // Сводка обновляется раз в секунду, а не при каждом кадре.
                         let now = Instant::now();
                         let elapsed = now.duration_since(viewer.metrics_started).as_secs_f64();
@@ -141,10 +165,16 @@ impl NativeViewer {
                             let source_fps =
                                 received.saturating_sub(viewer.received_at_start) as f64 / elapsed;
                             let viewer_fps = f64::from(viewer.viewer_frames) / elapsed;
+                            let resolution_status = match viewer.transport.resize_status() {
+                                Some(ResizeStatus::Requested(w, h)) => format!(" · размер {w}×{h}: запрос"),
+                                Some(ResizeStatus::Rejected(w, h)) => format!(" · размер {w}×{h}: отклонён"),
+                                Some(ResizeStatus::Applied(w, h)) => format!(" · размер {w}×{h}: принят"),
+                                None => String::new(),
+                            };
                             viewer.status = format!(
-                                "{} × {} · RFB {:.0}/с · Viewer {:.0}/с · очередь {:.1} мс · копия {:.1} мс",
+                                "{} × {} · RFB {:.0}/с · Viewer {:.0}/с · очередь {:.1} мс · копия {:.1} мс{}",
                                 viewer.width, viewer.height, source_fps, viewer_fps,
-                                viewer.last_delivery_ms, viewer.last_copy_ms
+                                viewer.last_delivery_ms, viewer.last_copy_ms, resolution_status
                             );
                             viewer.received_at_start = received;
                             viewer.viewer_frames = 0;
@@ -169,6 +199,9 @@ impl NativeViewer {
             buttons: 0,
             last_position: (0, 0),
             viewport: Viewport::from_window(1050.0, 750.0),
+            resize_changed_at: Instant::now(),
+            pending_resolution: None,
+            last_requested_resolution: None,
             status: "Подключение к видеоканалу…".into(),
             metrics_started: Instant::now(),
             received_at_start: 0,
@@ -314,6 +347,12 @@ impl Render for NativeViewer {
         let bounds = window.bounds();
         let viewport =
             Viewport::from_window(f32::from(bounds.size.width), f32::from(bounds.size.height));
+        if (viewport.width - self.viewport.width).abs() >= 2.0
+            || (viewport.height - self.viewport.height).abs() >= 2.0
+        {
+            self.resize_changed_at = Instant::now();
+            self.pending_resolution = Some(viewport.requested_resolution());
+        }
         self.viewport = viewport;
         let image = self.image.clone();
         let title = self.title.clone();
@@ -424,6 +463,16 @@ mod tests {
         let viewer_per_second = f64::from(20_u32) / 2.0;
         assert_eq!(received_per_second, 14.0);
         assert_eq!(viewer_per_second, 10.0);
+    }
+
+    #[test]
+    fn requested_resolution_is_bounded_even_on_large_windows() {
+        let viewport = Viewport::from_window(4000.0, 2500.0);
+        let (width, height) = viewport.requested_resolution();
+        assert!(width <= 2560 && height <= 1600);
+        assert!(usize::from(width) * usize::from(height) <= 2560 * 1600);
+        let tiny = Viewport::from_window(200.0, 200.0).requested_resolution();
+        assert_eq!(tiny, (640, 480));
     }
 
     #[test]
