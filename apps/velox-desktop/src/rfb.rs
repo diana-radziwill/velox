@@ -7,8 +7,8 @@
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -106,7 +106,9 @@ impl Viewer {
             write_input(input_writer, input_rx, input_pointer);
         });
         thread::spawn(move || {
-            if let Err(error) = read_frames_with_size(socket, &writer, &producer, &received_counter, width, height) {
+            if let Err(error) =
+                read_frames_with_size(socket, &writer, &producer, &received_counter, width, height)
+            {
                 publish(&producer, Event::Disconnected(error.to_string()));
             }
         });
