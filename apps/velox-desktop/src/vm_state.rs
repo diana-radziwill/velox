@@ -88,7 +88,13 @@ mod tests {
     #[test]
     fn qmp_timeout_allows_viewer_but_not_lifecycle_commands() {
         assert!(allows("vm-viewer", "unavailable"));
-        for command in ["vm-start", "vm-pause", "vm-resume", "vm-shutdown", "vm-force-stop"] {
+        for command in [
+            "vm-start",
+            "vm-pause",
+            "vm-resume",
+            "vm-shutdown",
+            "vm-force-stop",
+        ] {
             assert!(!allows(command, "unavailable"));
         }
     }
