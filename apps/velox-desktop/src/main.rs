@@ -50,7 +50,9 @@ struct Desktop {
     selected: Option<String>,
     message: String,
     /// Результат Windows preflight не исчезает при регулярном обновлении списка.
-    preflight_report: Option<String>,
+    preflight_report: Option<Vec<String>>,
+    /// Двойное подтверждение замены UEFI NVRAM для Secure Boot.
+    pending_secure_boot: Option<String>,
     /// ID ВМ, для которой пользователь подтвердит опасную остановку.
     pending_force_stop: Option<String>,
     /// Двухшаговое подтверждение удаления только записи конфигурации.
@@ -84,6 +86,7 @@ impl Desktop {
             selected: None,
             message: "Подключение к Velox Daemon…".into(),
             preflight_report: None,
+            pending_secure_boot: None,
             pending_force_stop: None,
             pending_delete: None,
             creating: false,
@@ -142,6 +145,11 @@ impl Desktop {
                             .is_some_and(|id| machines.iter().any(|vm| &vm.id == id))
                         {
                             this.selected = machines.first().map(|vm| vm.id.clone());
+                        }
+                        if this.pending_secure_boot.as_ref().is_some_and(|id| {
+                            !machines.iter().any(|vm| &vm.id == id && vm.state == "stopped")
+                        }) {
+                            this.pending_secure_boot = None;
                         }
                         if this.editing_media.as_ref().is_some_and(|id| {
                             !machines
@@ -496,6 +504,65 @@ impl Desktop {
         .detach();
     }
 
+    /// Меняет Secure Boot с явным подтверждением создания новой NVRAM.
+    fn toggle_secure_boot(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy || self.refreshing {
+            return;
+        }
+        let Some(vm) = self
+            .machines
+            .iter()
+            .find(|vm| Some(&vm.id) == self.selected.as_ref() && vm.state == "stopped")
+        else {
+            self.message = "Secure Boot настраивается только у выключенной ВМ".into();
+            return;
+        };
+        let id = vm.id.clone();
+        let enabled = vm.secure_boot_enabled;
+        if !enabled && self.pending_secure_boot.as_deref() != Some(&id) {
+            self.pending_secure_boot = Some(id);
+            self.message = "Подтверди создание НОВОЙ UEFI NVRAM с ключами Microsoft. Старую NVRAM Velox сохранит, но записи BootOrder в новой будут сброшены.".into();
+            cx.notify();
+            return;
+        }
+        self.pending_secure_boot = None;
+        self.action_busy = true;
+        self.active_operation = Some(if enabled {
+            format!("Отключение Secure Boot: {id}")
+        } else {
+            format!("Подготовка Secure Boot и ключей Microsoft: {id}")
+        });
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    if enabled {
+                        ipc::disable_secure_boot(&id)
+                    } else {
+                        ipc::prepare_secure_boot(&id)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                this.active_operation = None;
+                match result {
+                    Ok(()) => {
+                        this.preflight_report = None;
+                        this.message = if enabled {
+                            "Secure Boot выключен; файлы UEFI и ключи не удалены.".into()
+                        } else {
+                            "Новая Secure Boot NVRAM с ключами Microsoft создана и привязана. Проверь запуск и состояние внутри Windows.".into()
+                        };
+                        this.refresh(cx);
+                    }
+                    Err(error) => this.message = format!("Ошибка Secure Boot: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Проверяет доступность компонентов перед первым запуском Windows.
     fn check_windows_ready(&mut self, cx: &mut Context<Self>) {
         if self.action_busy || self.refreshing {
@@ -513,8 +580,9 @@ impl Desktop {
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
                 this.active_operation = None;
-                this.preflight_report =
-                    Some(result.unwrap_or_else(|error| format!("Ошибка проверки: {error}")));
+                this.preflight_report = Some(result.unwrap_or_else(|error| vec![
+                    format!("Ошибка проверки: {error}")
+                ]));
                 cx.notify();
             });
         })
@@ -765,6 +833,7 @@ impl Render for Desktop {
         let selected = self.selected.clone();
         let message = self.message.clone();
         let preflight_report = self.preflight_report.clone();
+        let pending_secure_boot = self.pending_secure_boot.clone();
         let pending_force_stop = self.pending_force_stop.clone();
         let busy = self.action_busy;
         let creating = self.creating;
@@ -1084,16 +1153,27 @@ impl Render for Desktop {
                                 panel.child(
                                     div()
                                         .id("windows-preflight-report")
+                                        .w_full()
+                                        .min_w(px(0.))
                                         .p_3()
                                         .rounded_md()
                                         .border_1()
                                         .border_color(rgb(STROKE))
-                                        .text_sm()
-                                        .child(report)
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .children(report.into_iter().map(|line| {
+                                            div()
+                                                .w_full()
+                                                .min_w(px(0.))
+                                                .text_sm()
+                                                .child(line)
+                                        }))
                                 )
                             })
                             .when(selected_state == "stopped" && !creating, |panel| {
                                 let tpm_enabled = selected_vm.as_ref().is_some_and(|vm| vm.tpm2_enabled);
+                                let secure_boot_enabled = selected_vm.as_ref().is_some_and(|vm| vm.secure_boot_enabled);
                                 panel.child(
                                     div()
                                         .flex()
@@ -1117,6 +1197,25 @@ impl Render for Desktop {
                                                 this.toggle_tpm2(cx);
                                                 cx.notify();
                                             }))))
+                                        .child(div().text_sm().text_color(rgb(MUTED)).child(
+                                            if secure_boot_enabled {
+                                                "Secure Boot: профиль QEMU включён, ключи Microsoft подготовлены"
+                                            } else {
+                                                "Secure Boot выключен · нужна новая NVRAM с ключами Microsoft"
+                                            }
+                                        ))
+                                        .child(div().id("vm-secure-boot").p_2().bg(rgb(BACKGROUND))
+                                            .child(if secure_boot_enabled {
+                                                "Выключить Secure Boot"
+                                            } else if pending_secure_boot == selected && selected.is_some() {
+                                                "Подтвердить создание новой UEFI NVRAM"
+                                            } else {
+                                                "Подготовить Secure Boot"
+                                            })
+                                            .when(!busy, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle_secure_boot(cx);
+                                                cx.notify();
+                                            }))))
                                         .child(div().id("windows-preflight").p_2().bg(rgb(BACKGROUND))
                                             .child("Проверить готовность Windows")
                                             .when(!busy, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
@@ -1124,7 +1223,7 @@ impl Render for Desktop {
                                                 cx.notify();
                                             }))))
                                         .child(div().text_sm().text_color(rgb(MUTED)).child(
-                                            "Secure Boot и наличие ключей Microsoft пока не подтверждены."
+                                            "Состояние Secure Boot необходимо проверить непосредственно в гостевой Windows."
                                         ))
                                 )
                             })
