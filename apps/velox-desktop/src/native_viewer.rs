@@ -13,10 +13,54 @@ use image::{Frame as ImageFrame, RgbaImage};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const WIDTH: f32 = 1000.0;
-const HEIGHT: f32 = 600.0;
-const LEFT: f32 = 24.0;
-const TOP: f32 = 92.0;
+const VIEWPORT_MARGIN: f32 = 24.0;
+const HEADER_HEIGHT: f32 = 68.0;
+const FOOTER_HEIGHT: f32 = 56.0;
+
+/// Фактический прямоугольник под изображение, в координатах окна GPUI.
+/// Геометрия для событий мыши и изображений рассчитывается одинаково.
+#[derive(Clone, Copy, Debug)]
+struct Viewport {
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+}
+
+impl Viewport {
+    /// Отводит место под заголовок, нижнюю подсказку и поля окна.
+    fn from_window(window_width: f32, window_height: f32) -> Self {
+        Self {
+            left: VIEWPORT_MARGIN,
+            top: HEADER_HEIGHT + VIEWPORT_MARGIN,
+            width: (window_width - 2.0 * VIEWPORT_MARGIN).max(1.0),
+            height: (window_height - HEADER_HEIGHT - VIEWPORT_MARGIN - FOOTER_HEIGHT).max(1.0),
+        }
+    }
+
+    /// Преобразует координаты окна в координаты гостя, исключая letterbox-поля.
+    fn guest_position(self, x: f32, y: f32, guest_width: u16, guest_height: u16) -> Option<(u16, u16)> {
+        if guest_width == 0 || guest_height == 0 {
+            return None;
+        }
+        let scale = (self.width / f32::from(guest_width))
+            .min(self.height / f32::from(guest_height));
+        let content_width = f32::from(guest_width) * scale;
+        let content_height = f32::from(guest_height) * scale;
+        let left = self.left + (self.width - content_width) / 2.0;
+        let top = self.top + (self.height - content_height) / 2.0;
+        let local_x = x - left;
+        let local_y = y - top;
+        if local_x < 0.0 || local_y < 0.0
+            || local_x >= content_width || local_y >= content_height
+        {
+            return None;
+        }
+        let gx = (local_x / scale) as u16;
+        let gy = (local_y / scale) as u16;
+        Some((gx.min(guest_width - 1), gy.min(guest_height - 1)))
+    }
+}
 
 /// Открывает самостоятельное GPUI окно: QEMU продолжает жить в демоне.
 pub fn open(cx: &mut App, session: Viewer, title: &str) -> Result<(), String> {
@@ -44,6 +88,7 @@ pub struct NativeViewer {
     height: u16,
     buttons: u8,
     last_position: (u16, u16),
+    viewport: Viewport,
     status: String,
     metrics_started: Instant,
     received_at_start: u64,
@@ -119,6 +164,7 @@ impl NativeViewer {
             height: 0,
             buttons: 0,
             last_position: (0, 0),
+            viewport: Viewport::from_window(1050.0, 750.0),
             status: "Подключение к видеоканалу…".into(),
             metrics_started: Instant::now(),
             received_at_start: 0,
@@ -129,25 +175,9 @@ impl NativeViewer {
         }
     }
 
-    /// Преобразует координаты окна в координаты гостевого framebuffer,
-    /// учитывая поля aspect-fit без искажения пропорций.
+    /// Точка ввода рассчитывается по последней реально отрисованной геометрии.
     fn guest_position(&self, x: f32, y: f32) -> Option<(u16, u16)> {
-        if self.width == 0 || self.height == 0 {
-            return None;
-        }
-        let scale = (WIDTH / f32::from(self.width)).min(HEIGHT / f32::from(self.height));
-        let content_w = f32::from(self.width) * scale;
-        let content_h = f32::from(self.height) * scale;
-        let origin_x = LEFT + (WIDTH - content_w) / 2.0;
-        let origin_y = TOP + (HEIGHT - content_h) / 2.0;
-        let px = x - origin_x;
-        let py = y - origin_y;
-        if px < 0.0 || py < 0.0 || px >= content_w || py >= content_h {
-            return None;
-        }
-        let guest_x = (px / scale) as u16;
-        let guest_y = (py / scale) as u16;
-        Some((guest_x.min(self.width - 1), guest_y.min(self.height - 1)))
+        self.viewport.guest_position(x, y, self.width, self.height)
     }
 
     /// Передаёт мышь, удерживая текущее состояние кнопок.
@@ -276,7 +306,13 @@ fn keysym(name: &str) -> Option<u32> {
 }
 
 impl Render for NativeViewer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bounds = window.bounds();
+        let viewport = Viewport::from_window(
+            f32::from(bounds.size.width),
+            f32::from(bounds.size.height),
+        );
+        self.viewport = viewport;
         let image = self.image.clone();
         let title = self.title.clone();
         let status = self.status.clone();
@@ -294,7 +330,7 @@ impl Render for NativeViewer {
             }))
             .child(
                 div()
-                    .h(px(68.))
+                    .h(px(HEADER_HEIGHT))
                     .p_4()
                     .flex()
                     .justify_between()
@@ -308,10 +344,10 @@ impl Render for NativeViewer {
             )
             .child(
                 div()
-                    .ml(px(LEFT))
-                    .mt(px(TOP - 68.))
-                    .w(px(WIDTH))
-                    .h(px(HEIGHT))
+                    .ml(px(VIEWPORT_MARGIN))
+                    .mt(px(VIEWPORT_MARGIN))
+                    .w(px(viewport.width))
+                    .h(px(viewport.height))
                     .bg(rgb(0x000000))
                     .id("guest-framebuffer")
                     // Не показываем второй курсор поверх курсора Windows.
@@ -359,8 +395,8 @@ impl Render for NativeViewer {
                     .when_some(image, |panel, image| {
                         panel.child(
                             img(image)
-                                .w(px(WIDTH))
-                                .h(px(HEIGHT))
+                                .w(px(viewport.width))
+                                .h(px(viewport.height))
                                 .object_fit(ObjectFit::Contain),
                         )
                     }),
@@ -389,20 +425,42 @@ mod tests {
     }
 
     #[test]
-    fn guest_pointer_is_correct_at_top_left_and_center() {
-        let session = |x: f32, y: f32| {
-            let width = 1280u16;
-            let height = 800u16;
-            let scale = (WIDTH / f32::from(width)).min(HEIGHT / f32::from(height));
-            let left = LEFT + (WIDTH - f32::from(width) * scale) / 2.0;
-            let top = TOP + (HEIGHT - f32::from(height) * scale) / 2.0;
-            let gx = ((x - left) / scale) as u16;
-            let gy = ((y - top) / scale) as u16;
-            (gx, gy)
-        };
-        // Не применяем произвольную поправку на форму указателя.
-        assert_eq!(session(LEFT + 20.0, TOP), (0, 0));
-        assert_eq!(session(LEFT + WIDTH / 2.0, TOP + HEIGHT / 2.0), (640, 400));
+    fn viewport_follows_window_resize() {
+        let initial = Viewport::from_window(1050.0, 750.0);
+        assert_eq!(initial.left, 24.0);
+        assert_eq!(initial.top, 92.0);
+        assert_eq!(initial.width, 1002.0);
+        assert_eq!(initial.height, 602.0);
+        let resized = Viewport::from_window(1450.0, 950.0);
+        assert_eq!(resized.width, 1402.0);
+        assert_eq!(resized.height, 802.0);
+    }
+
+    #[test]
+    fn maps_pointer_through_letterbox_after_resize() {
+        let viewport = Viewport::from_window(1050.0, 750.0);
+        let scale = (viewport.width / 1280.0).min(viewport.height / 800.0);
+        let left = viewport.left + (viewport.width - 1280.0 * scale) / 2.0;
+        let top = viewport.top + (viewport.height - 800.0 * scale) / 2.0;
+        assert_eq!(viewport.guest_position(left, top, 1280, 800), Some((0, 0)));
+        assert_eq!(
+            viewport.guest_position(left + 640.0 * scale, top + 400.0 * scale, 1280, 800),
+            Some((640, 400))
+        );
+        assert_eq!(viewport.guest_position(viewport.left, viewport.top, 1280, 800), None);
+        let resized = Viewport::from_window(1450.0, 950.0);
+        let resized_scale = (resized.width / 1280.0).min(resized.height / 800.0);
+        let resized_left = resized.left + (resized.width - 1280.0 * resized_scale) / 2.0;
+        let resized_top = resized.top + (resized.height - 800.0 * resized_scale) / 2.0;
+        assert_eq!(
+            resized.guest_position(
+                resized_left + 640.0 * resized_scale,
+                resized_top + 400.0 * resized_scale,
+                1280,
+                800
+            ),
+            Some((640, 400))
+        );
     }
 
     #[test]
