@@ -7,6 +7,29 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// Пути существующих установочных носителей Windows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MediaPaths {
+    pub disk: String,
+    pub installer_iso: String,
+    pub ovmf_code: String,
+    pub ovmf_vars: String,
+}
+
+impl MediaPaths {
+    /// Проверяет, что все четыре пути выбраны до обращения к демону.
+    pub fn complete(&self) -> bool {
+        [
+            &self.disk,
+            &self.installer_iso,
+            &self.ovmf_code,
+            &self.ovmf_vars,
+        ]
+        .iter()
+        .all(|path| !path.is_empty() && PathBuf::from(path).is_absolute())
+    }
+}
+
 /// Облегчённое описание ВМ для списка и команд UI.
 #[derive(Debug, Clone)]
 pub struct Machine {
@@ -15,6 +38,7 @@ pub struct Machine {
     pub vcpus: u64,
     pub memory_mib: u64,
     pub state: String,
+    pub media: Option<MediaPaths>,
 }
 
 /// Собирает путь к приватному IPC-сокету пользовательского демона.
@@ -113,6 +137,24 @@ pub fn update_resources(id: &str, vcpus: u16, memory_mib: u64) -> Result<(), Str
     Ok(())
 }
 
+/// Привязывает существующие носители к выключенной ВМ.
+pub fn set_media(id: &str, paths: &MediaPaths) -> Result<(), String> {
+    if !paths.complete() {
+        return Err("Выбери четыре абсолютных пути: QCOW2, ISO, OVMF_CODE и OVMF_VARS".into());
+    }
+    request_value(&json!({
+        "command": "media-set",
+        "id": id,
+        "media": {
+            "disk": paths.disk,
+            "installer_iso": paths.installer_iso,
+            "ovmf_code": paths.ovmf_code,
+            "ovmf_vars": paths.ovmf_vars
+        }
+    }))?;
+    Ok(())
+}
+
 /// Удаляет запись конфигурации в демоне, не трогая диски.
 pub fn delete_configuration(id: &str) -> Result<(), String> {
     request_value(&json!({"command": "delete", "id": id}))?;
@@ -133,6 +175,14 @@ pub fn list() -> Result<Vec<Machine>, String> {
             vcpus: record["vcpus"].as_u64().unwrap_or(0),
             memory_mib: record["memory_mib"].as_u64().unwrap_or(0),
             state: "unknown".into(),
+            media: record.get("media").and_then(|media| {
+                Some(MediaPaths {
+                    disk: media["disk"].as_str()?.to_owned(),
+                    installer_iso: media["installer_iso"].as_str()?.to_owned(),
+                    ovmf_code: media["ovmf_code"].as_str()?.to_owned(),
+                    ovmf_vars: media["ovmf_vars"].as_str()?.to_owned(),
+                })
+            }),
             id,
         });
     }
@@ -180,6 +230,21 @@ mod tests {
         }});
         assert_eq!(payload["machine"]["guest"], "windows");
         assert_eq!(payload["machine"]["memory_mib"], 8192);
+    }
+
+    #[test]
+    fn media_paths_require_all_absolute_paths() {
+        let mut media = MediaPaths {
+            disk: "/home/test/system.qcow2".into(),
+            installer_iso: "/home/test/Win11.iso".into(),
+            ovmf_code: "/usr/share/OVMF_CODE.fd".into(),
+            ovmf_vars: "/home/test/OVMF_VARS.fd".into(),
+        };
+        assert!(media.complete());
+        media.ovmf_vars = "".into();
+        assert!(!media.complete());
+        media.ovmf_vars = "relative.fd".into();
+        assert!(!media.complete());
     }
 
     #[test]
