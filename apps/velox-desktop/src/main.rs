@@ -456,8 +456,14 @@ impl Desktop {
 
     /// Меняет конфигурацию TPM только у выключенной Windows ВМ.
     fn toggle_tpm2(&mut self, cx: &mut Context<Self>) {
-        if self.action_busy || self.refreshing { return; }
-        let Some(vm) = self.machines.iter().find(|vm| Some(&vm.id) == self.selected.as_ref() && vm.state == "stopped") else {
+        if self.action_busy || self.refreshing {
+            return;
+        }
+        let Some(vm) = self
+            .machines
+            .iter()
+            .find(|vm| Some(&vm.id) == self.selected.as_ref() && vm.state == "stopped")
+        else {
             self.message = "TPM можно настраивать только у выключенной ВМ".into();
             return;
         };
@@ -466,14 +472,17 @@ impl Desktop {
         self.action_busy = true;
         self.active_operation = Some(format!("Настройка TPM 2.0: {id}"));
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { ipc::set_tpm2(&id, enabled) }).await;
+            let result = cx
+                .background_spawn(async move { ipc::set_tpm2(&id, enabled) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
                 this.active_operation = None;
                 match result {
                     Ok(()) => {
                         this.message = if enabled {
-                            "TPM 2.0 включён для следующего запуска. Требуется установленный swtpm.".into()
+                            "TPM 2.0 включён для следующего запуска. Требуется установленный swtpm."
+                                .into()
                         } else {
                             "TPM 2.0 выключен. Сохранённое состояние TPM не удалено.".into()
                         };
@@ -483,24 +492,33 @@ impl Desktop {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// Проверяет доступность компонентов перед первым запуском Windows.
     fn check_windows_ready(&mut self, cx: &mut Context<Self>) {
-        if self.action_busy || self.refreshing { return; }
-        let Some(id) = self.selected.clone() else { return; };
+        if self.action_busy || self.refreshing {
+            return;
+        }
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
         self.action_busy = true;
         self.active_operation = Some(format!("Проверка Windows: {id}"));
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { ipc::windows_preflight(&id) }).await;
+            let result = cx
+                .background_spawn(async move { ipc::windows_preflight(&id) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
                 this.active_operation = None;
-                this.preflight_report = Some(result.unwrap_or_else(|error| format!("Ошибка проверки: {error}")));
+                this.preflight_report =
+                    Some(result.unwrap_or_else(|error| format!("Ошибка проверки: {error}")));
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// Показывает ранее сохранённые пути и открывает редактор носителей.
