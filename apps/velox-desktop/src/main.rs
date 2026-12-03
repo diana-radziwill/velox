@@ -343,9 +343,6 @@ impl Desktop {
         let name = format!("Windows 11 #{number}");
         let vcpus = self.create_vcpus;
         let memory_mib = self.create_memory_mib;
-        let editing = self.editing.clone();
-        let edit_vcpus = self.edit_vcpus;
-        let edit_memory_mib = self.edit_memory_mib;
         self.action_busy = true;
         self.active_operation = Some("Создание конфигурации".into());
         cx.spawn(async move |this, cx| {
@@ -523,6 +520,9 @@ impl Render for Desktop {
         let pending_delete = self.pending_delete.clone();
         let vcpus = self.create_vcpus;
         let memory_mib = self.create_memory_mib;
+        let editing = self.editing.clone();
+        let edit_vcpus = self.edit_vcpus;
+        let edit_memory_mib = self.edit_memory_mib;
         let operation = self.active_operation.clone();
         let selected_state = self
             .machines
