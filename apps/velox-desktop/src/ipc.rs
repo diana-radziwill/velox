@@ -40,6 +40,7 @@ pub struct Machine {
     pub state: String,
     pub media: Option<MediaPaths>,
     pub tpm2_enabled: bool,
+    pub secure_boot_enabled: bool,
 }
 
 /// Собирает путь к приватному IPC-сокету пользовательского демона.
@@ -92,8 +93,12 @@ fn request_value(request: &Value) -> Result<Value, String> {
     let socket = daemon_socket()?;
     let mut stream = UnixStream::connect(&socket)
         .map_err(|error| format!("Не удалось подключиться к демону: {error}"))?;
+    let timeout = match request["command"].as_str() {
+        Some("media-provision" | "secure-boot-prepare") => Duration::from_secs(60),
+        _ => Duration::from_secs(2),
+    };
     stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_read_timeout(Some(timeout))
         .map_err(|error| error.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(2)))
@@ -195,29 +200,74 @@ pub fn set_tpm2(id: &str, enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Создаёт новую Secure Boot NVRAM с ключами Microsoft и сохраняет профиль ВМ.
+pub fn prepare_secure_boot(id: &str) -> Result<(), String> {
+    request_value(&json!({"command": "secure-boot-prepare", "id": id}))?;
+    Ok(())
+}
+
+/// Выключает Secure Boot на остановленной машине, сохраняя NVRAM.
+pub fn disable_secure_boot(id: &str) -> Result<(), String> {
+    request_value(&json!({"command": "secure-boot-disable", "id": id}))?;
+    Ok(())
+}
+
+/// Разбивает длинный диагностический текст на переносимые строки.
+///
+/// Сама GPUI-разметка не должна зависеть от ширины одной строки.
+fn wrap_report_line(line: &str, width: usize) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut current = String::new();
+    for word in line.split_whitespace() {
+        if current.chars().count() + word.chars().count() + usize::from(!current.is_empty()) > width
+            && !current.is_empty()
+        {
+            result.push(std::mem::take(&mut current));
+        }
+        // Очень длинные токены (например, пути к ISO) тоже переносим.
+        if word.chars().count() > width {
+            for ch in word.chars() {
+                if current.chars().count() >= width {
+                    result.push(std::mem::take(&mut current));
+                }
+                current.push(ch);
+            }
+        } else {
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(word);
+        }
+    }
+    if !current.is_empty() {
+        result.push(current);
+    }
+    result
+}
+
 /// Проверяет готовность носителей и аппаратных компонентов к пробному запуску.
-pub fn windows_preflight(id: &str) -> Result<String, String> {
+pub fn windows_preflight(id: &str) -> Result<Vec<String>, String> {
     let reply = request_value(&json!({"command": "windows-preflight", "id": id}))?;
     let errors = reply["errors"].as_array().cloned().unwrap_or_default();
     let warnings = reply["warnings"].as_array().cloned().unwrap_or_default();
-    let mut parts = Vec::new();
-    if reply["ready_for_test"] == true {
-        parts
-            .push("Проверка пройдена для пробного запуска (не сертификация Windows 11)".to_owned());
+    let mut lines = Vec::new();
+    lines.push(if reply["ready_for_test"] == true {
+        "Пробный запуск: основные проверки пройдены".to_owned()
     } else {
-        parts.push("Не готово к запуску".to_owned());
-    }
+        "Пробный запуск: найдены ошибки".to_owned()
+    });
     for error in &errors {
         if let Some(message) = error.as_str() {
-            parts.push(format!("Ошибка: {message}"));
+            lines.extend(wrap_report_line(&format!("Ошибка: {message}"), 58));
         }
     }
     for warning in &warnings {
         if let Some(message) = warning.as_str() {
-            parts.push(format!("Предупреждение: {message}"));
+            lines.extend(wrap_report_line(&format!("Предупреждение: {message}"), 58));
         }
     }
-    Ok(parts.join(" · "))
+    lines.push("Эта диагностика не заменяет проверку внутри Windows.".into());
+    Ok(lines)
 }
 
 /// Удаляет запись конфигурации в демоне, не трогая диски.
@@ -241,6 +291,7 @@ pub fn list() -> Result<Vec<Machine>, String> {
             memory_mib: record["memory_mib"].as_u64().unwrap_or(0),
             state: "unknown".into(),
             tpm2_enabled: record["tpm2_enabled"].as_bool().unwrap_or(false),
+            secure_boot_enabled: record["secure_boot_enabled"].as_bool().unwrap_or(false),
             media: record.get("media").and_then(|media| {
                 Some(MediaPaths {
                     disk: media["disk"].as_str()?.to_owned(),
@@ -311,6 +362,15 @@ mod tests {
         assert!(!media.complete());
         media.ovmf_vars = "relative.fd".into();
         assert!(!media.complete());
+    }
+
+    #[test]
+    fn preflight_report_wraps_long_text_without_loss() {
+        let line = "Secure Boot не подтверждён: ключи PK/KEK/db в OVMF_VARS не проверены";
+        let parts = wrap_report_line(line, 24);
+        assert!(parts.len() > 1);
+        assert!(parts.iter().all(|part| part.chars().count() <= 24));
+        assert_eq!(parts.join(" "), line);
     }
 
     #[test]
