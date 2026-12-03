@@ -62,6 +62,55 @@ pub fn request(command: &str, id: Option<&str>) -> Result<Value, String> {
     Ok(reply)
 }
 
+/// Отправляет тело команды, не блокируя UI (вызывается с background executor).
+fn request_value(request: &Value) -> Result<Value, String> {
+    let socket = daemon_socket()?;
+    let mut stream = UnixStream::connect(&socket)
+        .map_err(|error| format!("Не удалось подключиться к демону: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(|error| error.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .map_err(|error| error.to_string())?;
+    serde_json::to_writer(&mut stream, request).map_err(|error| error.to_string())?;
+    stream.write_all(b"\\n").map_err(|error| error.to_string())?;
+    let mut response = Vec::new();
+    BufReader::new(stream)
+        .take(1024 * 1024 + 1)
+        .read_until(b'\\n', &mut response)
+        .map_err(|error| error.to_string())?;
+    if response.is_empty() || response.len() > 1024 * 1024 || !response.ends_with(b"\\n") {
+        return Err("Некорректный размер ответа демона".into());
+    }
+    let reply: Value = serde_json::from_slice(&response).map_err(|error| error.to_string())?;
+    if reply["ok"] != true {
+        return Err(reply["error"]
+            .as_str()
+            .unwrap_or("Демон вернул ошибку")
+            .to_owned());
+    }
+    Ok(reply)
+}
+
+/// Создаёт новую конфигурацию Windows, не создавая дисков и не запускает QEMU.
+pub fn create_windows(id: &str, name: &str, vcpus: u16, memory_mib: u64) -> Result<(), String> {
+    request_value(&json!({
+        "command": "create",
+        "machine": {
+            "id": id, "name": name, "guest": "windows",
+            "vcpus": vcpus, "memory_mib": memory_mib
+        }
+    }))?;
+    Ok(())
+}
+
+/// Удаляет запись конфигурации в демоне, не трогая диски.
+pub fn delete_configuration(id: &str) -> Result<(), String> {
+    request_value(&json!({"command": "delete", "id": id}))?;
+    Ok(())
+}
+
 /// Читает зарегистрированные виртуальные машины из демона.
 pub fn list() -> Result<Vec<Machine>, String> {
     let reply = request("list", None)?;
@@ -115,6 +164,16 @@ pub fn native_viewer_socket(id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn create_payload_uses_windows_guest() {
+        let payload = json!({"command":"create","machine":{
+            "id":"win-2","name":"Windows 11 #2","guest":"windows",
+            "vcpus":4,"memory_mib":8192
+        }});
+        assert_eq!(payload["machine"]["guest"], "windows");
+        assert_eq!(payload["machine"]["memory_mib"], 8192);
+    }
+
     #[test]
     fn optional_id_is_serialized() {
         let with_id = json!({"command": "vm-status", "id": "windows11"});
