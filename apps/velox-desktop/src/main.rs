@@ -723,12 +723,16 @@ impl Render for Desktop {
             .child(
                 div()
                     .flex_1()
+                    .min_h(px(0.))
                     .flex()
                     .gap_4()
                     .p_5()
                     .child(
                         div()
+                            .id("vm-sidebar")
                             .w(px(320.0))
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
                             .flex()
                             .flex_col()
                             .gap_3()
