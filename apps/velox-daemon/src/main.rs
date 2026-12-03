@@ -377,7 +377,9 @@ impl Store {
                 // нельзя использовать "..", "/", Unicode-разделители и т.п.
                 if id.is_empty()
                     || id.len() > 64
-                    || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
                 {
                     return json!({"ok": false, "error": "ID непригоден для имени каталога ВМ"});
                 }
