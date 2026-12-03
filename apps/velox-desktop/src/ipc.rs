@@ -215,7 +215,7 @@ pub fn disable_secure_boot(id: &str) -> Result<(), String> {
 /// Разбивает длинный диагностический текст на переносимые строки.
 ///
 /// Сама GPUI-разметка не должна зависеть от ширины одной строки.
-fn wrap_report_line(line: &str, width: usize) -> Vec<String> {
+pub fn wrap_report_line(line: &str, width: usize) -> Vec<String> {
     let mut result = Vec::new();
     let mut current = String::new();
     for word in line.split_whitespace() {
