@@ -39,6 +39,7 @@ pub struct Machine {
     pub memory_mib: u64,
     pub state: String,
     pub media: Option<MediaPaths>,
+    pub tpm2_enabled: bool,
 }
 
 /// Собирает путь к приватному IPC-сокету пользовательского демона.
@@ -186,7 +187,39 @@ pub fn provision_storage(
     })
 }
 
-/// Удаляет запись конфигурации в демоне, не трогая диски.
+/// Сохраняет включение TPM 2.0 для выключенной Windows ВМ.
+pub fn set_tpm2(id: &str, enabled: bool) -> Result<(), String> {
+    request_value(&json!({
+        "command": "security-set", "id": id, "tpm2_enabled": enabled
+    }))?;
+    Ok(())
+}
+
+/// Проверяет готовность носителей и аппаратных компонентов к пробному запуску.
+pub fn windows_preflight(id: &str) -> Result<String, String> {
+    let reply = request_value(&json!({"command": "windows-preflight", "id": id}))?;
+    let errors = reply["errors"].as_array().cloned().unwrap_or_default();
+    let warnings = reply["warnings"].as_array().cloned().unwrap_or_default();
+    let mut parts = Vec::new();
+    if reply["ready_for_test"] == true {
+        parts.push("Проверка пройдена для пробного запуска (не сертификация Windows 11)".to_owned());
+    } else {
+        parts.push("Не готово к запуску".to_owned());
+    }
+    for error in &errors {
+        if let Some(message) = error.as_str() {
+            parts.push(format!("Ошибка: {message}"));
+        }
+    }
+    for warning in &warnings {
+        if let Some(message) = warning.as_str() {
+            parts.push(format!("Предупреждение: {message}"));
+        }
+    }
+    Ok(parts.join(" · "))
+}
+
+ /// Удаляет запись конфигурации в демоне, не трогая диски.
 pub fn delete_configuration(id: &str) -> Result<(), String> {
     request_value(&json!({"command": "delete", "id": id}))?;
     Ok(())
@@ -206,6 +239,7 @@ pub fn list() -> Result<Vec<Machine>, String> {
             vcpus: record["vcpus"].as_u64().unwrap_or(0),
             memory_mib: record["memory_mib"].as_u64().unwrap_or(0),
             state: "unknown".into(),
+            tpm2_enabled: record["tpm2_enabled"].as_bool().unwrap_or(false),
             media: record.get("media").and_then(|media| {
                 Some(MediaPaths {
                     disk: media["disk"].as_str()?.to_owned(),
