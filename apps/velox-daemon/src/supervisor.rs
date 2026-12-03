@@ -11,7 +11,7 @@ use std::time::Duration;
 use velox_domain::VmConfig;
 use velox_qemu::{
     Accelerator, QemuProcess, TpmEmulator, WindowsMedia, WindowsSecurity, apply_windows_security,
-    build_windows_command,
+    build_windows_command, WindowsIdentity, apply_windows_identity,
 };
 
 /// Тип запущенной сессии, чтобы тестовые команды не выключали Windows.
@@ -84,6 +84,7 @@ impl Supervisor {
         media: &WindowsMedia,
         tpm2_enabled: bool,
         secure_boot_enabled: bool,
+        identity: Option<&WindowsIdentity>,
         state_dir: &Path,
     ) -> Result<(), String> {
         if config.memory_mib < 4096 {
@@ -93,6 +94,9 @@ impl Supervisor {
         self.ensure_stopped(id)?;
         let mut command = build_windows_command(config, media, Accelerator::Kvm)
             .map_err(|error| error.to_string())?;
+        if let Some(identity) = identity {
+            apply_windows_identity(&mut command, identity)?;
+        }
         let tpm = if tpm2_enabled {
             Some(SwtpmProcess::start(id, state_dir)?)
         } else {
@@ -356,7 +360,7 @@ mod tests {
         let mut supervisor = Supervisor::default();
         assert!(
             supervisor
-                .start_windows(&config, &media, false, false, Path::new("/nonexistent"))
+                .start_windows(&config, &media, false, false, None, Path::new("/nonexistent"))
                 .is_err()
         );
     }
