@@ -753,7 +753,10 @@ mod tests {
             "id": "test", "name": "Windows", "guest": "windows",
             "vcpus": 4, "memory_mib": 8192
         });
-        assert_eq!(store.handle(&json!({"command": "create", "machine": machine}))["ok"], true);
+        assert_eq!(
+            store.handle(&json!({"command": "create", "machine": machine}))["ok"],
+            true
+        );
         assert!(!store.machines["test"].tpm2_enabled);
         let set = store.handle(&json!({
             "command": "security-set", "id": "test", "tpm2_enabled": true
