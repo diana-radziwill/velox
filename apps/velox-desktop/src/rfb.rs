@@ -8,9 +8,10 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Максимальная площадь гостевого экрана (предотвращение OOM).
 const MAX_PIXELS: usize = 2560 * 1600;
@@ -30,6 +31,10 @@ pub struct Frame {
     pub width: u16,
     pub height: u16,
     pub bgra: Vec<u8>,
+    /// Момент публикации готового кадра из RFB потока.
+    pub published_at: Instant,
+    /// Время копирования полного framebuffer в опубликованный кадр.
+    pub copy_duration: Duration,
 }
 
 /// События видеосессии от фонового RFB-reader.
@@ -62,6 +67,8 @@ pub enum Input {
 pub struct Viewer {
     /// Одно место под последний кадр; устаревшие кадры не накапливаются.
     events: Arc<Mutex<Option<Event>>>,
+    /// Число RFB обновлений с изменившимися прямоугольниками.
+    received_frames: Arc<AtomicU64>,
     input: Sender<Input>,
     /// Только актуальное движение мыши, без накопления старых позиций.
     pointer: Arc<Mutex<Option<Input>>>,
@@ -91,18 +98,21 @@ impl Viewer {
         let pointer = Arc::new(Mutex::new(None));
         let events = Arc::new(Mutex::new(None));
         let producer = Arc::clone(&events);
+        let received_frames = Arc::new(AtomicU64::new(0));
+        let received_counter = Arc::clone(&received_frames);
         let input_writer = Arc::clone(&writer);
         let input_pointer = Arc::clone(&pointer);
         thread::spawn(move || {
             write_input(input_writer, input_rx, input_pointer);
         });
         thread::spawn(move || {
-            if let Err(error) = read_frames_with_size(socket, &writer, &producer, width, height) {
+            if let Err(error) = read_frames_with_size(socket, &writer, &producer, &received_counter, width, height) {
                 publish(&producer, Event::Disconnected(error.to_string()));
             }
         });
         Ok(Self {
             events,
+            received_frames,
             input: input_tx,
             pointer,
             shutdown,
@@ -112,6 +122,11 @@ impl Viewer {
     /// Получает последний готовый кадр без блокировки главного потока.
     pub fn poll(&self) -> Option<Event> {
         self.events.lock().ok()?.take()
+    }
+
+    /// Возвращает число обновлений, принятых RFB-reader с начала сессии.
+    pub fn received_frames(&self) -> u64 {
+        self.received_frames.load(Ordering::Relaxed)
     }
 
     /// Направляет событие ввода в фоновый поток отправки.
@@ -232,6 +247,7 @@ fn read_frames_with_size(
     mut stream: UnixStream,
     writer: &Mutex<UnixStream>,
     events: &Mutex<Option<Event>>,
+    received_frames: &AtomicU64,
     mut width: u16,
     mut height: u16,
 ) -> io::Result<()> {
@@ -287,12 +303,20 @@ fn read_frames_with_size(
                 if changed {
                     // Сохраняем единственный готовый кадр без PNG encode/decode.
                     // В фоне остаётся собственный framebuffer для частичных rect-обновлений.
+                    let copy_started = Instant::now();
+                    let frame = bgra.clone();
+                    let copy_duration = copy_started.elapsed();
+                    // Публикация не блокирует рендер-поток; счётчик показывает
+                    // все полученные обновления, в том числе заменённые новыми.
+                    received_frames.fetch_add(1, Ordering::Relaxed);
                     publish(
                         events,
                         Event::Frame(Frame {
                             width,
                             height,
-                            bgra: bgra.clone(),
+                            bgra: frame,
+                            published_at: Instant::now(),
+                            copy_duration,
                         }),
                     );
                 }
