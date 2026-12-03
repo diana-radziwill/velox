@@ -165,14 +165,24 @@ pub struct PreparedStorage {
 /// Создаёт новую QCOW2 и персональную NVRAM под состоянием демона.
 ///
 /// Не изменяет привязанные носители до отдельного сохранения media-set.
-pub fn provision_storage(id: &str, size_gib: u32, vars_template: &str) -> Result<PreparedStorage, String> {
+pub fn provision_storage(
+    id: &str,
+    size_gib: u32,
+    vars_template: &str,
+) -> Result<PreparedStorage, String> {
     let reply = request_value(&json!({
         "command": "media-provision",
         "id": id, "size_gib": size_gib, "vars_template": vars_template
     }))?;
     Ok(PreparedStorage {
-        disk: reply["disk"].as_str().ok_or("Демон не вернул путь QCOW2")?.to_owned(),
-        ovmf_vars: reply["ovmf_vars"].as_str().ok_or("Демон не вернул путь OVMF_VARS")?.to_owned(),
+        disk: reply["disk"]
+            .as_str()
+            .ok_or("Демон не вернул путь QCOW2")?
+            .to_owned(),
+        ovmf_vars: reply["ovmf_vars"]
+            .as_str()
+            .ok_or("Демон не вернул путь OVMF_VARS")?
+            .to_owned(),
     })
 }
 
