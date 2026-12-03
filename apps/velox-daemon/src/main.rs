@@ -164,6 +164,29 @@ fn validate_media_files(media: &WindowsMedia) -> Result<(), String> {
     Ok(())
 }
 
+/// Проверяет размер новой UEFI NVRAM относительно исходного шаблона.
+///
+/// Arch OVMF_VARS.4m.fd обычно занимает 528 КиБ, а не 4 МиБ.
+/// Число «4m» обозначает суммарный адресный объём OVMF CODE + VARS.
+/// Поэтому абсолютный порог в 1 МиБ ошибочно отвергал корректный вывод.
+fn check_nvram_size(template: &Path, generated: &Path) -> Result<(), String> {
+    let source = fs::metadata(template)
+        .map_err(|error| format!("Не удалось прочитать шаблон NVRAM: {error}"))?;
+    let result = fs::symlink_metadata(generated)
+        .map_err(|error| format!("Новая NVRAM не создана: {error}"))?;
+    if !source.is_file() || !result.file_type().is_file() {
+        return Err("Исходная или новая NVRAM не является обычным файлом".into());
+    }
+    let expected = source.len();
+    let actual = result.len();
+    if expected < 64 * 1024 || actual != expected {
+        return Err(format!(
+            "Размер NVRAM неверен: создано {actual} байт, шаблон {expected} байт"
+        ));
+    }
+    Ok(())
+}
+
 /// Создаёт новую Secure Boot NVRAM с ключами Microsoft, не изменяя старую.
 ///
 /// Использует Arch Linux OVMF (4 MiB) и virt-fw-vars. Настройки загрузки
@@ -234,11 +257,31 @@ fn prepare_secure_boot_nvram(
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    let metadata =
-        fs::symlink_metadata(&temp).map_err(|error| format!("Новая NVRAM не создана: {error}"))?;
-    if !metadata.file_type().is_file() || metadata.len() < 1024 * 1024 {
+    if let Err(error) = check_nvram_size(&template, &temp) {
         let _ = fs::remove_file(&temp);
-        return Err("virt-fw-vars создал некорректный образ UEFI NVRAM".into());
+        return Err(error);
+    }
+    // virt-fw-vars действительно должен уметь перечитать созданную NVRAM.
+    // Это проверка формата; реальное включение Secure Boot проверяется гостем.
+    let verified = std::process::Command::new("virt-fw-vars")
+        .arg("--input")
+        .arg(&temp)
+        .arg("--print")
+        .output()
+        .map_err(|error| format!("Не удалось проверить UEFI NVRAM: {error}"));
+    match verified {
+        Ok(result) if result.status.success() => {}
+        Ok(result) => {
+            let _ = fs::remove_file(&temp);
+            return Err(format!(
+                "Созданная NVRAM не распознаётся virt-fw-vars: {}",
+                String::from_utf8_lossy(&result.stderr).trim()
+            ));
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
     }
     fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))
         .map_err(|error| error.to_string())?;
@@ -1031,6 +1074,35 @@ mod tests {
         );
         fs::remove_dir_all(folder).unwrap();
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn accepts_arch_ovmf_vars_528_kib_and_rejects_truncation() {
+        let root = test_path();
+        fs::create_dir(&root).unwrap();
+        let template = root.join("OVMF_VARS.4m.fd");
+        let generated = root.join("OVMF_VARS.secboot.fd");
+        // 4 MiB firmware uses a 528 KiB variable-store file on Arch.
+        fs::write(&template, vec![0xFF; 540_672]).unwrap();
+        fs::write(&generated, vec![0xFF; 540_672]).unwrap();
+        assert!(check_nvram_size(&template, &generated).is_ok());
+        fs::write(&generated, vec![0xFF; 128 * 1024]).unwrap();
+        let failure = check_nvram_size(&template, &generated).unwrap_err();
+        assert!(failure.contains("540672"));
+        assert!(failure.contains("131072"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_empty_nvram_template() {
+        let root = test_path();
+        fs::create_dir(&root).unwrap();
+        let template = root.join("template.fd");
+        let output = root.join("generated.fd");
+        fs::write(&template, []).unwrap();
+        fs::write(&output, []).unwrap();
+        assert!(check_nvram_size(&template, &output).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
