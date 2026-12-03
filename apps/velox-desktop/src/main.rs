@@ -12,6 +12,7 @@ mod native_viewer;
 mod rfb;
 mod vm_state;
 
+use file_picker::MediaField;
 use gpui::{
     App, Application, Bounds, Context, IntoElement, Render, Timer, Window, WindowBounds,
     WindowOptions, div, prelude::*, px, rgb, size,
@@ -19,7 +20,6 @@ use gpui::{
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use file_picker::MediaField;
 
 /// Палитра первой версии интерфейса.
 const BACKGROUND: u32 = 0x10141d;
@@ -138,7 +138,9 @@ impl Desktop {
                             this.selected = machines.first().map(|vm| vm.id.clone());
                         }
                         if this.editing_media.as_ref().is_some_and(|id| {
-                            !machines.iter().any(|vm| &vm.id == id && vm.state == "stopped")
+                            !machines
+                                .iter()
+                                .any(|vm| &vm.id == id && vm.state == "stopped")
                         }) {
                             this.editing_media = None;
                         }
@@ -448,12 +450,18 @@ impl Desktop {
 
     /// Показывает ранее сохранённые пути и открывает редактор носителей.
     fn toggle_media(&mut self) {
-        let Some(id) = self.selected.as_ref() else { return; };
+        let Some(id) = self.selected.as_ref() else {
+            return;
+        };
         if self.editing_media.as_ref() == Some(id) {
             self.editing_media = None;
             return;
         }
-        if let Some(machine) = self.machines.iter().find(|vm| &vm.id == id && vm.state == "stopped") {
+        if let Some(machine) = self
+            .machines
+            .iter()
+            .find(|vm| &vm.id == id && vm.state == "stopped")
+        {
             self.media_draft = machine.media.clone().unwrap_or_default();
             self.editing_media = Some(id.clone());
             self.editing = None;
@@ -463,16 +471,24 @@ impl Desktop {
 
     /// Выбирает существующий файл через системный диалог, не блокируя GPUI.
     fn pick_media(&mut self, field: MediaField, cx: &mut Context<Self>) {
-        if self.action_busy { return; }
-        let Some(id) = self.editing_media.clone() else { return; };
+        if self.action_busy {
+            return;
+        }
+        let Some(id) = self.editing_media.clone() else {
+            return;
+        };
         self.action_busy = true;
         self.active_operation = Some("Выбор установочного носителя".into());
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { file_picker::pick(field) }).await;
+            let result = cx
+                .background_spawn(async move { file_picker::pick(field) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
                 this.active_operation = None;
-                if this.editing_media.as_deref() != Some(&id) { return; }
+                if this.editing_media.as_deref() != Some(&id) {
+                    return;
+                }
                 match result {
                     Ok(Some(path)) => {
                         match field {
@@ -481,20 +497,26 @@ impl Desktop {
                             MediaField::OvmfCode => this.media_draft.ovmf_code = path,
                             MediaField::OvmfVars => this.media_draft.ovmf_vars = path,
                         }
-                        this.message = "Файл выбран. Нажми «Сохранить носители» для применения.".into();
+                        this.message =
+                            "Файл выбран. Нажми «Сохранить носители» для применения.".into();
                     }
                     Ok(None) => {}
                     Err(error) => this.message = error,
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// Сохраняет четыре пути в демоне с серверной проверкой состояния ВМ.
     fn save_media(&mut self, cx: &mut Context<Self>) {
-        if self.action_busy || self.refreshing { return; }
-        let Some(id) = self.editing_media.clone() else { return; };
+        if self.action_busy || self.refreshing {
+            return;
+        }
+        let Some(id) = self.editing_media.clone() else {
+            return;
+        };
         if !self.media_draft.complete() {
             self.message = "Выбери все четыре существующих файла".into();
             return;
@@ -503,7 +525,9 @@ impl Desktop {
         self.action_busy = true;
         self.active_operation = Some(format!("Подключение носителей: {id}"));
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { ipc::set_media(&id, &media) }).await;
+            let result = cx
+                .background_spawn(async move { ipc::set_media(&id, &media) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
                 this.active_operation = None;
@@ -517,7 +541,8 @@ impl Desktop {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// Создаёт кнопку выбора конкретного установочного носителя.
@@ -535,10 +560,12 @@ impl Desktop {
             .border_color(rgb(STROKE))
             .child(field.label())
             .when(active, |button| {
-                button.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                    this.pick_media(field, cx);
-                    cx.notify();
-                }))
+                button
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pick_media(field, cx);
+                        cx.notify();
+                    }))
             })
     }
 
