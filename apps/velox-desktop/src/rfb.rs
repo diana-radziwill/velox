@@ -356,5 +356,4 @@ mod tests {
         let latest = slot.lock().unwrap().take();
         assert!(matches!(latest, Some(Event::Disconnected(message)) if message == "новое"));
     }
-
 }
