@@ -550,8 +550,12 @@ impl Desktop {
 
     /// Создаёт новый диск и отдельную UEFI NVRAM, не трогая старые носители.
     fn provision_storage(&mut self, cx: &mut Context<Self>) {
-        if self.action_busy || self.refreshing { return; }
-        let Some(id) = self.editing_media.clone() else { return; };
+        if self.action_busy || self.refreshing {
+            return;
+        }
+        let Some(id) = self.editing_media.clone() else {
+            return;
+        };
         if !self.media_draft.disk.is_empty() {
             self.message = "Новый диск можно создать только когда поле QCOW2 пустое".into();
             return;
