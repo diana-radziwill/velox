@@ -102,10 +102,13 @@ mod tests {
                 "vm-resume",
                 "vm-shutdown",
                 "vm-force-stop",
-                "vm-viewer",
             ] {
                 assert!(!allows(command, state), "{command} / {state}");
             }
+        }
+        // Только "unavailable" допускает безопасную попытку Viewer.
+        for state in ["unknown", "shutdown", "", "io-error"] {
+            assert!(!allows("vm-viewer", state), "{state}");
         }
     }
 }
