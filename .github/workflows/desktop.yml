@@ -8,6 +8,11 @@ on:
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
 
+# Для каждого нового коммита оставляем только актуальную сборку ветки.
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   desktop:
     runs-on: ubuntu-latest
@@ -16,6 +21,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/velox-desktop -> target
+          shared-key: velox-desktop-linux
       - name: Install Linux GPUI libraries
         run: |
           sudo apt-get update
