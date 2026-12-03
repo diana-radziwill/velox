@@ -51,6 +51,7 @@
 
 ### Полноценная установка Windows 11
 - [ ] Мастер выбора ISO, каталога ВМ, размера виртуального диска и OVMF
+- [x] Выбор существующих ISO, QCOW2, OVMF_CODE и OVMF_VARS из GPUI с сохранением в реестре
 - [ ] Создание QCOW2 и персональной копии UEFI VARS непосредственно из GPUI
 - [ ] Управляемый lifecycle swtpm 2.0 с отдельным состоянием каждой ВМ
 - [ ] Проверка OVMF Secure Boot и ключей Microsoft; полноценный Windows 11 hardware profile
