@@ -932,7 +932,7 @@ mod tests {
         store.handle(&json!({"command": "create", "machine": machine}));
         let result = store.handle(&json!({"command": "secure-boot-prepare", "id": "test"}));
         assert_eq!(result["ok"], false);
-        assert_eq!(store.machines["test"].secure_boot_enabled, false);
+        assert!(!store.machines["test"].secure_boot_enabled);
         fs::remove_file(path).unwrap();
     }
 
