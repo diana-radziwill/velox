@@ -451,6 +451,55 @@ impl Desktop {
         .detach();
     }
 
+    /// Меняет конфигурацию TPM только у выключенной Windows ВМ.
+    fn toggle_tpm2(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy || self.refreshing { return; }
+        let Some(vm) = self.machines.iter().find(|vm| Some(&vm.id) == self.selected.as_ref() && vm.state == "stopped") else {
+            self.message = "TPM можно настраивать только у выключенной ВМ".into();
+            return;
+        };
+        let id = vm.id.clone();
+        let enabled = !vm.tpm2_enabled;
+        self.action_busy = true;
+        self.active_operation = Some(format!("Настройка TPM 2.0: {id}"));
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { ipc::set_tpm2(&id, enabled) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                this.active_operation = None;
+                match result {
+                    Ok(()) => {
+                        this.message = if enabled {
+                            "TPM 2.0 включён для следующего запуска. Требуется установленный swtpm.".into()
+                        } else {
+                            "TPM 2.0 выключен. Сохранённое состояние TPM не удалено.".into()
+                        };
+                        this.refresh(cx);
+                    }
+                    Err(error) => this.message = format!("Ошибка TPM: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// Проверяет доступность компонентов перед первым запуском Windows.
+    fn check_windows_ready(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy || self.refreshing { return; }
+        let Some(id) = self.selected.clone() else { return; };
+        self.action_busy = true;
+        self.active_operation = Some(format!("Проверка Windows: {id}"));
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { ipc::windows_preflight(&id) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                this.active_operation = None;
+                this.message = result.unwrap_or_else(|error| format!("Ошибка проверки: {error}"));
+                cx.notify();
+            });
+        }).detach();
+    }
+
     /// Показывает ранее сохранённые пути и открывает редактор носителей.
     fn toggle_media(&mut self) {
         let Some(id) = self.selected.as_ref() else {
@@ -1008,6 +1057,42 @@ impl Render for Desktop {
                                     },
                                 ),
                             ))
+                            .when(selected_state == "stopped" && !creating, |panel| {
+                                let tpm_enabled = selected_vm.as_ref().is_some_and(|vm| vm.tpm2_enabled);
+                                panel.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .p_3()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgb(STROKE))
+                                        .child("Безопасность Windows 11")
+                                        .child(div().text_sm().text_color(rgb(MUTED)).child(
+                                            if tpm_enabled {
+                                                "TPM 2.0 включён · состояние хранится отдельно для этой ВМ"
+                                            } else {
+                                                "TPM 2.0 выключен · исходный профиль не менялся"
+                                            }
+                                        ))
+                                        .child(div().id("vm-toggle-tpm2").p_2().bg(rgb(BACKGROUND))
+                                            .child(if tpm_enabled { "Отключить TPM 2.0" } else { "Включить TPM 2.0" })
+                                            .when(!busy, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle_tpm2(cx);
+                                                cx.notify();
+                                            }))))
+                                        .child(div().id("windows-preflight").p_2().bg(rgb(BACKGROUND))
+                                            .child("Проверить готовность Windows")
+                                            .when(!busy, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                                this.check_windows_ready(cx);
+                                                cx.notify();
+                                            }))))
+                                        .child(div().text_sm().text_color(rgb(MUTED)).child(
+                                            "Secure Boot и наличие ключей Microsoft пока не подтверждены."
+                                        ))
+                                )
+                            })
                             .when(selected_state == "stopped" && !creating, |panel| {
                                 panel.child(
                                     div()
