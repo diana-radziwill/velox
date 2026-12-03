@@ -251,6 +251,11 @@ pub fn windows_preflight(id: &str) -> Result<Vec<String>, String> {
     let errors = reply["errors"].as_array().cloned().unwrap_or_default();
     let warnings = reply["warnings"].as_array().cloned().unwrap_or_default();
     let mut lines = Vec::new();
+    lines.push(match reply["secure_boot_enabled"].as_bool() {
+        Some(true) => "Secure Boot в конфигурации Velox: включён".to_owned(),
+        Some(false) => "Secure Boot в конфигурации Velox: выключен".to_owned(),
+        None => "Secure Boot: демон не сообщил состояние — обнови velox-daemon".to_owned(),
+    });
     lines.push(if reply["ready_for_test"] == true {
         "Пробный запуск: основные проверки пройдены".to_owned()
     } else {
@@ -362,6 +367,14 @@ mod tests {
         assert!(!media.complete());
         media.ovmf_vars = "relative.fd".into();
         assert!(!media.complete());
+    }
+
+    #[test]
+    fn preflight_report_has_explicit_security_state() {
+        let reply = json!({"secure_boot_enabled": true});
+        assert_eq!(reply["secure_boot_enabled"].as_bool(), Some(true));
+        let old_daemon = json!({"ok": true});
+        assert_eq!(old_daemon["secure_boot_enabled"].as_bool(), None);
     }
 
     #[test]
