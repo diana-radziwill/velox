@@ -38,6 +38,8 @@ pub struct Machine {
     pub vcpus: u64,
     pub memory_mib: u64,
     pub state: String,
+    /// Причина недоступности QMP, если статус не удалось запросить.
+    pub status_error: Option<String>,
     pub media: Option<MediaPaths>,
     pub tpm2_enabled: bool,
     pub secure_boot_enabled: bool,
@@ -295,6 +297,7 @@ pub fn list() -> Result<Vec<Machine>, String> {
             vcpus: record["vcpus"].as_u64().unwrap_or(0),
             memory_mib: record["memory_mib"].as_u64().unwrap_or(0),
             state: "unknown".into(),
+            status_error: None,
             tpm2_enabled: record["tpm2_enabled"].as_bool().unwrap_or(false),
             secure_boot_enabled: record["secure_boot_enabled"].as_bool().unwrap_or(false),
             media: record.get("media").and_then(|media| {
@@ -311,10 +314,21 @@ pub fn list() -> Result<Vec<Machine>, String> {
     // Для небольших списков последовательные запросы подходят. Перед
     // production необходимо заменить их одним batch status endpoint.
     for machine in &mut machines {
-        machine.state = request("vm-status", Some(&machine.id))
-            .ok()
-            .and_then(|value| value["status"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| "unavailable".into());
+        match request("vm-status", Some(&machine.id)) {
+            Ok(value) => {
+                if let Some(state) = value["status"].as_str() {
+                    machine.state = state.to_owned();
+                    machine.status_error = None;
+                } else {
+                    machine.state = "unavailable".into();
+                    machine.status_error = Some("Демон не вернул состояние QMP".into());
+                }
+            }
+            Err(error) => {
+                machine.state = "unavailable".into();
+                machine.status_error = Some(error);
+            }
+        }
     }
     Ok(machines)
 }
