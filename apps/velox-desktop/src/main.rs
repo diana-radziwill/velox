@@ -49,6 +49,8 @@ struct Desktop {
     machines: Vec<ipc::Machine>,
     selected: Option<String>,
     message: String,
+    /// Результат последней операции показывается отдельно от подключения.
+    security_result: Option<String>,
     /// Результат Windows preflight не исчезает при регулярном обновлении списка.
     preflight_report: Option<Vec<String>>,
     /// Двойное подтверждение замены UEFI NVRAM для Secure Boot.
@@ -85,6 +87,7 @@ impl Desktop {
             machines: Vec::new(),
             selected: None,
             message: "Подключение к Velox Daemon…".into(),
+            security_result: None,
             preflight_report: None,
             pending_secure_boot: None,
             pending_force_stop: None,
@@ -184,6 +187,17 @@ impl Desktop {
                         if this.pending_force_stop.is_none() {
                             this.message =
                                 format!("Подключено к Velox Daemon · {} ВМ", machines.len());
+                        }
+                        if let Some(selected) = this.selected.as_ref() {
+                            if let Some(vm) = machines.iter().find(|vm| &vm.id == selected) {
+                                if this.security_result.as_deref() == Some("Подготовка Secure Boot завершена. Проверяем состояние в реестре демона…") {
+                                    this.security_result = Some(if vm.secure_boot_enabled {
+                                        "Secure Boot включён в конфигурации демона. Для подтверждения реальной загрузки проверь Windows.".into()
+                                    } else {
+                                        "Secure Boot не сохранился в демоне. Проверь сообщение об ошибке и повтори подготовку.".into()
+                                    });
+                                }
+                            }
                         }
                         this.machines = machines;
                     }
@@ -550,14 +564,16 @@ impl Desktop {
                 match result {
                     Ok(()) => {
                         this.preflight_report = None;
-                        this.message = if enabled {
-                            "Secure Boot выключен; файлы UEFI и ключи не удалены.".into()
+                        this.security_result = Some(if enabled {
+                            "Secure Boot отключён; исходная OVMF-пара восстановлена.".into()
                         } else {
-                            "Новая Secure Boot NVRAM с ключами Microsoft создана и привязана. Проверь запуск и состояние внутри Windows.".into()
-                        };
+                            "Подготовка Secure Boot завершена. Проверяем состояние в реестре демона…".into()
+                        });
                         this.refresh(cx);
                     }
-                    Err(error) => this.message = format!("Ошибка Secure Boot: {error}"),
+                    Err(error) => {
+                        this.security_result = Some(format!("Ошибка Secure Boot: {error}"));
+                    }
                 }
                 cx.notify();
             });
@@ -834,6 +850,7 @@ impl Render for Desktop {
         let selected = self.selected.clone();
         let message = self.message.clone();
         let preflight_report = self.preflight_report.clone();
+        let security_result = self.security_result.clone();
         let pending_secure_boot = self.pending_secure_boot.clone();
         let pending_force_stop = self.pending_force_stop.clone();
         let busy = self.action_busy;
@@ -1150,6 +1167,20 @@ impl Render for Desktop {
                                     },
                                 ),
                             ))
+                            .when_some(security_result, |panel, result| {
+                                panel.child(
+                                    div()
+                                        .id("security-result")
+                                        .w_full()
+                                        .min_w(px(0.))
+                                        .p_3()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgb(STROKE))
+                                        .text_sm()
+                                        .child(result)
+                                )
+                            })
                             .when_some(preflight_report, |panel, report| {
                                 panel.child(
                                     div()
