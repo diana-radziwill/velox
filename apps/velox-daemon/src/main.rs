@@ -115,6 +115,8 @@ struct SavedVm {
     tpm2_enabled: bool,
     /// Подготовлены ключи Microsoft и профиль Secure Boot/SMM.
     secure_boot_enabled: bool,
+    /// Прошивка противоположного режима для безопасного переключения назад.
+    alternate_firmware_media: Option<WindowsMedia>,
 }
 
 /// Читает абсолютные пути к файлам ВМ из запроса.
@@ -266,6 +268,9 @@ fn saved_json(saved: &SavedVm) -> Value {
     }
     result["tpm2_enabled"] = json!(saved.tpm2_enabled);
     result["secure_boot_enabled"] = json!(saved.secure_boot_enabled);
+    if let Some(alternate) = &saved.alternate_firmware_media {
+        result["alternate_firmware_media"] = media_json(alternate);
+    }
     result
 }
 
@@ -299,6 +304,10 @@ impl Store {
                 };
                 let tpm2_enabled = entry["tpm2_enabled"].as_bool().unwrap_or(false);
                 let secure_boot_enabled = entry["secure_boot_enabled"].as_bool().unwrap_or(false);
+                let alternate_firmware_media = entry
+                    .get("alternate_firmware_media")
+                    .map(parse_media)
+                    .transpose()?;
                 if store
                     .machines
                     .insert(
@@ -308,6 +317,7 @@ impl Store {
                             media,
                             tpm2_enabled,
                             secure_boot_enabled,
+                            alternate_firmware_media,
                         },
                     )
                     .is_some()
@@ -364,6 +374,7 @@ impl Store {
                             media: None,
                             tpm2_enabled: false,
                             secure_boot_enabled: false,
+                            alternate_firmware_media: None,
                         },
                     );
                     if let Err(error) = self.persist() {
@@ -485,17 +496,28 @@ impl Store {
                 if self.supervisor.status(id).as_deref() != Ok("stopped") {
                     return json!({"ok": false, "error": "выключи ВМ перед настройкой Secure Boot"});
                 }
-                let previous = self.machines[id].secure_boot_enabled;
+                if !self.machines[id].secure_boot_enabled {
+                    return json!({"ok": true, "secure_boot_enabled": false});
+                }
+                let previous = self.machines[id].clone();
+                let Some(original) = previous.alternate_firmware_media.clone() else {
+                    return json!({
+                        "ok": false,
+                        "error": "нет сохранённой исходной UEFI-прошивки, переключение отменено"
+                    });
+                };
+                if let Err(error) = validate_media_files(&original) {
+                    return json!({"ok": false, "error": error});
+                }
                 if let Some(vm) = self.machines.get_mut(id) {
+                    vm.alternate_firmware_media = vm.media.replace(original);
                     vm.secure_boot_enabled = false;
                 }
                 if let Err(error) = self.persist() {
-                    if let Some(vm) = self.machines.get_mut(id) {
-                        vm.secure_boot_enabled = previous;
-                    }
+                    self.machines.insert(id.to_owned(), previous);
                     return json!({"ok": false, "error": error.to_string()});
                 }
-                // Созданную и ранее использованную NVRAM не удаляем.
+                // Исходная прошивка восстановлена. NVRAM с ключами не удалена.
                 json!({"ok": true, "secure_boot_enabled": false})
             }
             Some("secure-boot-prepare") => {
@@ -520,6 +542,26 @@ impl Store {
                 if let Err(error) = validate_media_files(&current_media) {
                     return json!({"ok": false, "error": error});
                 }
+                // При повторном включении используем сохранённую безопасную
+                // прошивку и её NVRAM, не теряя прежнее состояние UEFI.
+                if let Some(prepared) = self.machines[id].alternate_firmware_media.clone() {
+                    if let Err(error) = validate_media_files(&prepared) {
+                        return json!({"ok": false, "error": error});
+                    }
+                    if !prepared.ovmf_code.to_string_lossy().contains("secboot") {
+                        return json!({"ok": false, "error": "резервная OVMF_CODE не поддерживает Secure Boot"});
+                    }
+                    let previous = self.machines[id].clone();
+                    if let Some(vm) = self.machines.get_mut(id) {
+                        vm.alternate_firmware_media = vm.media.replace(prepared);
+                        vm.secure_boot_enabled = true;
+                    }
+                    if let Err(error) = self.persist() {
+                        self.machines.insert(id.to_owned(), previous);
+                        return json!({"ok": false, "error": error.to_string()});
+                    }
+                    return json!({"ok": true, "secure_boot_enabled": true, "reused": true});
+                }
                 let (new_code, new_vars) =
                     match prepare_secure_boot_nvram(&self.path, id, &current_media) {
                         Ok(paths) => paths,
@@ -533,6 +575,7 @@ impl Store {
                         media.ovmf_vars = new_vars.clone();
                     }
                     vm.secure_boot_enabled = true;
+                    vm.alternate_firmware_media = Some(current_media);
                 }
                 if let Err(error) = self.persist() {
                     self.machines.insert(id.to_owned(), previous);
