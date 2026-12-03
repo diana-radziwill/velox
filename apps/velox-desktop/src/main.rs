@@ -1178,7 +1178,12 @@ impl Render for Desktop {
                                         .border_1()
                                         .border_color(rgb(STROKE))
                                         .text_sm()
-                                        .child(result)
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .children(ipc::wrap_report_line(&result, 48).into_iter().map(|line| {
+                                            div().min_w(px(0.)).child(line)
+                                        }))
                                 )
                             })
                             .when_some(preflight_report, |panel, report| {
