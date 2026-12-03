@@ -49,6 +49,8 @@ struct Desktop {
     machines: Vec<ipc::Machine>,
     selected: Option<String>,
     message: String,
+    /// Результат Windows preflight не исчезает при регулярном обновлении списка.
+    preflight_report: Option<String>,
     /// ID ВМ, для которой пользователь подтвердит опасную остановку.
     pending_force_stop: Option<String>,
     /// Двухшаговое подтверждение удаления только записи конфигурации.
@@ -81,6 +83,7 @@ impl Desktop {
             machines: Vec::new(),
             selected: None,
             message: "Подключение к Velox Daemon…".into(),
+            preflight_report: None,
             pending_force_stop: None,
             pending_delete: None,
             creating: false,
@@ -494,7 +497,7 @@ impl Desktop {
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
                 this.active_operation = None;
-                this.message = result.unwrap_or_else(|error| format!("Ошибка проверки: {error}"));
+                this.preflight_report = Some(result.unwrap_or_else(|error| format!("Ошибка проверки: {error}")));
                 cx.notify();
             });
         }).detach();
@@ -743,6 +746,7 @@ impl Render for Desktop {
         let machines = self.machines.clone();
         let selected = self.selected.clone();
         let message = self.message.clone();
+        let preflight_report = self.preflight_report.clone();
         let pending_force_stop = self.pending_force_stop.clone();
         let busy = self.action_busy;
         let creating = self.creating;
@@ -1019,6 +1023,7 @@ impl Render for Desktop {
                                         this.selected = Some(id.clone());
                                         this.pending_force_stop = None;
                                         this.pending_delete = None;
+                                        this.preflight_report = None;
                                         cx.notify();
                                     }))
                             })),
@@ -1057,6 +1062,18 @@ impl Render for Desktop {
                                     },
                                 ),
                             ))
+                            .when_some(preflight_report, |panel, report| {
+                                panel.child(
+                                    div()
+                                        .id("windows-preflight-report")
+                                        .p_3()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgb(STROKE))
+                                        .text_sm()
+                                        .child(report)
+                                )
+                            })
                             .when(selected_state == "stopped" && !creating, |panel| {
                                 let tpm_enabled = selected_vm.as_ref().is_some_and(|vm| vm.tpm2_enabled);
                                 panel.child(
