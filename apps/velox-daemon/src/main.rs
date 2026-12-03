@@ -211,7 +211,14 @@ impl Store {
                 let tpm2_enabled = entry["tpm2_enabled"].as_bool().unwrap_or(false);
                 if store
                     .machines
-                    .insert(vm.id.0.clone(), SavedVm { config: vm, media, tpm2_enabled })
+                    .insert(
+                        vm.id.0.clone(),
+                        SavedVm {
+                            config: vm,
+                            media,
+                            tpm2_enabled,
+                        },
+                    )
                     .is_some()
                 {
                     return Err("найден повторный ID в хранилище".into());
@@ -393,9 +400,13 @@ impl Store {
                         errors.push(error);
                     }
                     if !media.ovmf_code.to_string_lossy().contains("secboot") {
-                        warnings.push("Выбранная OVMF_CODE не заявляет поддержку Secure Boot".into());
+                        warnings
+                            .push("Выбранная OVMF_CODE не заявляет поддержку Secure Boot".into());
                     }
-                    warnings.push("Secure Boot не подтверждён: ключи PK/KEK/db в OVMF_VARS не проверены".into());
+                    warnings.push(
+                        "Secure Boot не подтверждён: ключи PK/KEK/db в OVMF_VARS не проверены"
+                            .into(),
+                    );
                 } else {
                     errors.push("Не подключены ISO, QCOW2, OVMF_CODE и OVMF_VARS".into());
                 }
@@ -591,11 +602,20 @@ impl Store {
                         if saved.config.guest != GuestOs::Windows {
                             Err("в этом этапе поддерживается только Windows".into())
                         } else if let Some(media) = &saved.media {
-                            let state = self.path.parent()
+                            let state = self
+                                .path
+                                .parent()
                                 .ok_or("нет каталога состояния Velox")
                                 .map(|path| path.to_path_buf());
-                            state.and_then(|state| self.supervisor
-                                .start_windows(&saved.config, media, saved.tpm2_enabled, &state))
+                            state
+                                .and_then(|state| {
+                                    self.supervisor.start_windows(
+                                        &saved.config,
+                                        media,
+                                        saved.tpm2_enabled,
+                                        &state,
+                                    )
+                                })
                                 .map(|()| "prelaunch".into())
                         } else {
                             Err("сначала настрой носители через vm-media-set".into())
