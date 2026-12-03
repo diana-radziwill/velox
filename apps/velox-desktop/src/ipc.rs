@@ -74,13 +74,13 @@ fn request_value(request: &Value) -> Result<Value, String> {
         .set_write_timeout(Some(Duration::from_secs(2)))
         .map_err(|error| error.to_string())?;
     serde_json::to_writer(&mut stream, request).map_err(|error| error.to_string())?;
-    stream.write_all(b"\\n").map_err(|error| error.to_string())?;
+    stream.write_all(b"\n").map_err(|error| error.to_string())?;
     let mut response = Vec::new();
     BufReader::new(stream)
         .take(1024 * 1024 + 1)
-        .read_until(b'\\n', &mut response)
+        .read_until(b'\n', &mut response)
         .map_err(|error| error.to_string())?;
-    if response.is_empty() || response.len() > 1024 * 1024 || !response.ends_with(b"\\n") {
+    if response.is_empty() || response.len() > 1024 * 1024 || !response.ends_with(b"\n") {
         return Err("Некорректный размер ответа демона".into());
     }
     let reply: Value = serde_json::from_slice(&response).map_err(|error| error.to_string())?;
