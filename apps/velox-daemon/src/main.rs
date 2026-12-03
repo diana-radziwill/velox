@@ -257,7 +257,10 @@ impl Store {
                 // ID и тип гостя не меняются: это предотвращает смену идентичности
                 // существующей ВМ и сохраняет привязанные носители.
                 let mut next = saved.config.clone();
-                let Some(vcpus) = request["vcpus"].as_u64().and_then(|n| u16::try_from(n).ok()) else {
+                let Some(vcpus) = request["vcpus"]
+                    .as_u64()
+                    .and_then(|n| u16::try_from(n).ok())
+                else {
                     return json!({"ok": false, "error": "неверное количество vCPU"});
                 };
                 let Some(memory_mib) = request["memory_mib"].as_u64() else {
@@ -273,9 +276,10 @@ impl Store {
                 if let Err(errors) = validate(&next) {
                     return json!({"ok": false, "error": format!("ошибки конфигурации: {errors:?}")});
                 }
-                let previous = self.machines.get_mut(id).map(|vm| {
-                    std::mem::replace(&mut vm.config, next)
-                });
+                let previous = self
+                    .machines
+                    .get_mut(id)
+                    .map(|vm| std::mem::replace(&mut vm.config, next));
                 if let Err(error) = self.persist() {
                     if let (Some(vm), Some(old)) = (self.machines.get_mut(id), previous) {
                         vm.config = old;
@@ -542,7 +546,10 @@ mod tests {
             "id": "editable", "name": "Windows", "guest": "windows",
             "vcpus": 4, "memory_mib": 6144
         });
-        assert_eq!(store.handle(&json!({"command": "create", "machine": machine}))["ok"], true);
+        assert_eq!(
+            store.handle(&json!({"command": "create", "machine": machine}))["ok"],
+            true
+        );
         let reply = store.handle(&json!({
             "command": "update", "id": "editable", "vcpus": 8, "memory_mib": 12288
         }));
