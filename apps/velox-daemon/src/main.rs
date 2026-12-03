@@ -193,7 +193,10 @@ fn prepare_secure_boot_nvram(
     // Свежий шаблон: не копируем переменные и BootOrder уже установленной ОС.
     let template = firmware_dir.join("OVMF_VARS.4m.fd");
     if !fs::metadata(&template).is_ok_and(|meta| meta.is_file()) {
-        return Err(format!("Не найден исходный шаблон VARS: {}", template.display()));
+        return Err(format!(
+            "Не найден исходный шаблон VARS: {}",
+            template.display()
+        ));
     }
     let parent = registry.parent().ok_or("нет каталога состояния Velox")?;
     let root = parent.join("vms");
@@ -229,8 +232,8 @@ fn prepare_secure_boot_nvram(
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    let metadata = fs::symlink_metadata(&temp)
-        .map_err(|error| format!("Новая NVRAM не создана: {error}"))?;
+    let metadata =
+        fs::symlink_metadata(&temp).map_err(|error| format!("Новая NVRAM не создана: {error}"))?;
     if !metadata.file_type().is_file() || metadata.len() < 1024 * 1024 {
         let _ = fs::remove_file(&temp);
         return Err("virt-fw-vars создал некорректный образ UEFI NVRAM".into());
@@ -238,9 +241,8 @@ fn prepare_secure_boot_nvram(
     fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))
         .map_err(|error| error.to_string())?;
     // hard_link не заменяет существующий destination, даже при гонке.
-    let linked = fs::hard_link(&temp, &destination).map_err(|error| {
-        format!("Не удалось сохранить NVRAM без перезаписи: {error}")
-    });
+    let linked = fs::hard_link(&temp, &destination)
+        .map_err(|error| format!("Не удалось сохранить NVRAM без перезаписи: {error}"));
     let _ = fs::remove_file(&temp);
     linked?;
     Ok((code, destination))
@@ -518,14 +520,11 @@ impl Store {
                 if let Err(error) = validate_media_files(&current_media) {
                     return json!({"ok": false, "error": error});
                 }
-                let (new_code, new_vars) = match prepare_secure_boot_nvram(
-                    &self.path,
-                    id,
-                    &current_media,
-                ) {
-                    Ok(paths) => paths,
-                    Err(error) => return json!({"ok": false, "error": error}),
-                };
+                let (new_code, new_vars) =
+                    match prepare_secure_boot_nvram(&self.path, id, &current_media) {
+                        Ok(paths) => paths,
+                        Err(error) => return json!({"ok": false, "error": error}),
+                    };
                 // Файлы созданы, но ещё не используются до атомарной записи реестра.
                 let previous = self.machines[id].clone();
                 if let Some(vm) = self.machines.get_mut(id) {
@@ -571,7 +570,10 @@ impl Store {
                         }
                         warnings.push("Secure Boot настроен с ключами Microsoft; проверка внутри Windows ещё требуется".into());
                     } else {
-                        warnings.push("Secure Boot выключен; доверенные ключи для Windows не подготовлены".into());
+                        warnings.push(
+                            "Secure Boot выключен; доверенные ключи для Windows не подготовлены"
+                                .into(),
+                        );
                     }
                 } else {
                     errors.push("Не подключены ISO, QCOW2, OVMF_CODE и OVMF_VARS".into());
