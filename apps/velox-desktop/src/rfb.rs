@@ -40,10 +40,21 @@ pub enum Event {
 
 /// События ввода, не зависящие от GPUI.
 pub enum Input {
-    Pointer { buttons: u8, x: u16, y: u16 },
+    Pointer {
+        buttons: u8,
+        x: u16,
+        y: u16,
+    },
     /// Изменение кнопок не объединяется с движением: нельзя терять клики.
-    Button { buttons: u8, x: u16, y: u16 },
-    Key { keysym: u32, down: bool },
+    Button {
+        buttons: u8,
+        x: u16,
+        y: u16,
+    },
+    Key {
+        keysym: u32,
+        down: bool,
+    },
 }
 
 /// Подключение с управляемым жизненным циклом.
@@ -375,11 +386,23 @@ mod tests {
     #[test]
     fn coalesces_pointer_motion_to_latest_position() {
         let slot = Mutex::new(None);
-        *slot.lock().unwrap() = Some(Input::Pointer { buttons: 0, x: 10, y: 20 });
-        *slot.lock().unwrap() = Some(Input::Pointer { buttons: 0, x: 90, y: 80 });
+        *slot.lock().unwrap() = Some(Input::Pointer {
+            buttons: 0,
+            x: 10,
+            y: 20,
+        });
+        *slot.lock().unwrap() = Some(Input::Pointer {
+            buttons: 0,
+            x: 90,
+            y: 80,
+        });
         assert!(matches!(
             take_latest_pointer(&slot),
-            Some(Input::Pointer { buttons: 0, x: 90, y: 80 })
+            Some(Input::Pointer {
+                buttons: 0,
+                x: 90,
+                y: 80
+            })
         ));
         assert!(take_latest_pointer(&slot).is_none());
     }
@@ -387,15 +410,26 @@ mod tests {
     #[test]
     fn button_and_keyboard_rfb_packets() {
         assert_eq!(
-            encode_input(Input::Button { buttons: 1, x: 258, y: 513 }),
+            encode_input(Input::Button {
+                buttons: 1,
+                x: 258,
+                y: 513
+            }),
             [5, 1, 1, 2, 2, 1]
         );
         assert_eq!(
-            encode_input(Input::Button { buttons: 0, x: 258, y: 513 }),
+            encode_input(Input::Button {
+                buttons: 0,
+                x: 258,
+                y: 513
+            }),
             [5, 0, 1, 2, 2, 1]
         );
         assert_eq!(
-            encode_input(Input::Key { keysym: 0xff0d, down: true }),
+            encode_input(Input::Key {
+                keysym: 0xff0d,
+                down: true
+            }),
             [4, 1, 0, 0, 0, 0, 0xff, 0x0d]
         );
     }
