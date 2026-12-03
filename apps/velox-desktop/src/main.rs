@@ -569,8 +569,9 @@ impl Desktop {
         self.action_busy = true;
         self.active_operation = Some(format!("Создание QCOW2 и UEFI NVRAM: {id}"));
         cx.spawn(async move |this, cx| {
+            let request_id = id.clone();
             let result = cx.background_spawn(async move {
-                ipc::provision_storage(&id, size_gib, &template)
+                ipc::provision_storage(&request_id, size_gib, &template)
             }).await;
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
