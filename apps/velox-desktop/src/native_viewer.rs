@@ -11,7 +11,7 @@ use gpui::{
 };
 use image::{Frame as ImageFrame, RgbaImage};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const WIDTH: f32 = 1000.0;
 const HEIGHT: f32 = 600.0;
@@ -45,6 +45,11 @@ pub struct NativeViewer {
     buttons: u8,
     last_position: (u16, u16),
     status: String,
+    metrics_started: Instant,
+    received_at_start: u64,
+    viewer_frames: u32,
+    last_delivery_ms: f64,
+    last_copy_ms: f64,
 }
 
 impl NativeViewer {
@@ -60,17 +65,39 @@ impl NativeViewer {
                                 Event::Frame(frame) => {
                                     let width = frame.width;
                                     let height = frame.height;
+                                    let delivery_ms = frame.published_at.elapsed().as_secs_f64() * 1000.0;
+                                    let copy_ms = frame.copy_duration.as_secs_f64() * 1000.0;
                                     if let Some(image) = render_image(frame) {
                                         viewer.width = width;
                                         viewer.height = height;
                                         viewer.image = Some(image);
-                                        viewer.status = format!("{width} × {height} · RFB");
+                                        viewer.viewer_frames += 1;
+                                        viewer.last_delivery_ms = delivery_ms;
+                                        viewer.last_copy_ms = copy_ms;
                                     }
                                 }
                                 Event::Disconnected(error) => {
                                     viewer.status = format!("Соединение завершено: {error}");
                                 }
                             }
+                            cx.notify();
+                        }
+                        // Сводка обновляется раз в секунду, а не при каждом кадре.
+                        let now = Instant::now();
+                        let elapsed = now.duration_since(viewer.metrics_started).as_secs_f64();
+                        if elapsed >= 1.0 {
+                            let received = viewer.transport.received_frames();
+                            let source_fps =
+                                received.saturating_sub(viewer.received_at_start) as f64 / elapsed;
+                            let viewer_fps = f64::from(viewer.viewer_frames) / elapsed;
+                            viewer.status = format!(
+                                "{} × {} · RFB {:.0}/с · Viewer {:.0}/с · очередь {:.1} мс · копия {:.1} мс",
+                                viewer.width, viewer.height, source_fps, viewer_fps,
+                                viewer.last_delivery_ms, viewer.last_copy_ms
+                            );
+                            viewer.received_at_start = received;
+                            viewer.viewer_frames = 0;
+                            viewer.metrics_started = now;
                             cx.notify();
                         }
                     })
@@ -91,6 +118,11 @@ impl NativeViewer {
             buttons: 0,
             last_position: (0, 0),
             status: "Подключение к видеоканалу…".into(),
+            metrics_started: Instant::now(),
+            received_at_start: 0,
+            viewer_frames: 0,
+            last_delivery_ms: 0.0,
+            last_copy_ms: 0.0,
         }
     }
 
@@ -335,6 +367,8 @@ mod tests {
             width: 1,
             height: 1,
             bgra: vec![0x10, 0x20, 0x30, 0xff],
+            published_at: Instant::now(),
+            copy_duration: Duration::ZERO,
         };
         let image = render_image(frame).unwrap();
         assert_eq!(image.as_bytes(0), Some(&[0x10, 0x20, 0x30, 0xff][..]));
@@ -347,6 +381,8 @@ mod tests {
                 width: 2,
                 height: 2,
                 bgra: vec![0; 3],
+                published_at: Instant::now(),
+                copy_duration: Duration::ZERO,
             })
             .is_none()
         );
