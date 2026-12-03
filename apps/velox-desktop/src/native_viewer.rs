@@ -1,14 +1,15 @@
 //! Нативное окно просмотра Windows на GPUI.
 //!
 //! Получает кадры от локального RFB transport, без remote-viewer.
-//! Изображения временно кодируются в PNG; дальнейшая цель — GPU textures.
+//! Принимает BGRA8 кадры и передаёт их GPUI без PNG encode/decode.
 
 use crate::rfb::{Event, Frame, Input, Viewer};
 use gpui::{
-    App, Bounds, Context, FocusHandle, Image, ImageFormat, IntoElement, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Render, Timer, Window,
+    App, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Render, RenderImage, Timer, Window,
     WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, size,
 };
+use image::{Frame as ImageFrame, RgbaImage};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,14 +34,12 @@ pub fn open(cx: &mut App, session: Viewer, title: &str) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
-/// Виджет со своим focus handle и временным RGBA framebuffer в PNG.
+/// Виджет со своим focus handle и прямым BGRA framebuffer для GPUI.
 pub struct NativeViewer {
     title: String,
     transport: Viewer,
     focus: FocusHandle,
-    image: Option<Arc<Image>>,
-    // Кадр ожидает асинхронной загрузки GPUI. До готовности виден старый.
-    pending_image: Option<Arc<Image>>,
+    image: Option<Arc<RenderImage>>,
     width: u16,
     height: u16,
     buttons: u8,
@@ -53,23 +52,20 @@ impl NativeViewer {
     fn new(title: String, transport: Viewer, cx: &mut Context<Self>) -> Self {
         cx.spawn(async move |this, cx| {
             loop {
-                Timer::after(Duration::from_millis(40)).await;
+                Timer::after(Duration::from_millis(16)).await;
                 if this
                     .update(cx, |viewer, cx| {
                         if let Some(event) = viewer.transport.poll() {
                             match event {
-                                Event::Frame(Frame { width, height, png }) => {
-                                    viewer.width = width;
-                                    viewer.height = height;
-                                    // Пока GPU не получил предыдущий кадр, не заменяем
-                                    // источник снова: иначе img() может рисовать пустоту.
-                                    if viewer.pending_image.is_none() {
-                                        viewer.pending_image = Some(Arc::new(Image::from_bytes(
-                                            ImageFormat::Png,
-                                            png,
-                                        )));
+                                Event::Frame(frame) => {
+                                    let width = frame.width;
+                                    let height = frame.height;
+                                    if let Some(image) = render_image(frame) {
+                                        viewer.width = width;
+                                        viewer.height = height;
+                                        viewer.image = Some(image);
+                                        viewer.status = format!("{width} × {height} · RFB");
                                     }
-                                    viewer.status = format!("{width} × {height} · RFB");
                                 }
                                 Event::Disconnected(error) => {
                                     viewer.status = format!("Соединение завершено: {error}");
@@ -90,7 +86,6 @@ impl NativeViewer {
             transport,
             focus: cx.focus_handle(),
             image: None,
-            pending_image: None,
             width: 0,
             height: 0,
             buttons: 0,
@@ -161,6 +156,18 @@ impl NativeViewer {
     }
 }
 
+/// Оборачивает готовые BGRA8-байты в GPUI RenderImage без PNG.
+/// GPUI 0.2.2 принимает кадры в BGRA, хотя image::RgbaImage является
+/// контейнером с четырьмя байтами на пиксель.
+fn render_image(frame: Frame) -> Option<Arc<RenderImage>> {
+    let buffer = RgbaImage::from_raw(
+        u32::from(frame.width),
+        u32::from(frame.height),
+        frame.bgra,
+    )?;
+    Some(Arc::new(RenderImage::new(ImageFrame::new(buffer))))
+}
+
 /// Простейший keymap для установщика Windows и стандартного ввода.
 /// Полноценные раскладки и IME будут отдельной задачей.
 fn keysym(name: &str) -> Option<u32> {
@@ -207,15 +214,7 @@ fn keysym(name: &str) -> Option<u32> {
 }
 
 impl Render for NativeViewer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // GPUI декодирует image-asset асинхронно. Не подменяем отображаемый
-        // источник до тех пор, пока новый RenderImage ещё не готов.
-        if let Some(pending) = self.pending_image.clone() {
-            if pending.clone().use_render_image(window, cx).is_some() {
-                self.image = Some(pending);
-                self.pending_image = None;
-            }
-        }
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let image = self.image.clone();
         let title = self.title.clone();
         let status = self.status.clone();
@@ -315,6 +314,27 @@ impl Render for NativeViewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn render_image_keeps_raw_pixel_bytes() {
+        let frame = Frame {
+            width: 1,
+            height: 1,
+            bgra: vec![0x10, 0x20, 0x30, 0xff],
+        };
+        let image = render_image(frame).unwrap();
+        assert_eq!(image.as_bytes(0), Some(&[0x10, 0x20, 0x30, 0xff][..]));
+    }
+
+    #[test]
+    fn rejects_invalid_raw_frame_size() {
+        assert!(render_image(Frame {
+            width: 2,
+            height: 2,
+            bgra: vec![0; 3],
+        })
+        .is_none());
+    }
+
     #[test]
     fn keysyms_for_installer() {
         assert_eq!(keysym("enter"), Some(0xff0d));
