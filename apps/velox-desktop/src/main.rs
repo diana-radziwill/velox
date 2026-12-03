@@ -49,6 +49,12 @@ struct Desktop {
     message: String,
     /// ID ВМ, для которой пользователь подтвердит опасную остановку.
     pending_force_stop: Option<String>,
+    /// Двухшаговое подтверждение удаления только записи конфигурации.
+    pending_delete: Option<String>,
+    /// Панель создания новой ВМ с безопасными стандартными ресурсами.
+    creating: bool,
+    create_vcpus: u16,
+    create_memory_mib: u64,
     /// Запрещаем параллельные команды управления.
     action_busy: bool,
     /// Название активной операции для отображения в интерфейсе.
@@ -65,6 +71,10 @@ impl Desktop {
             selected: None,
             message: "Подключение к Velox Daemon…".into(),
             pending_force_stop: None,
+            pending_delete: None,
+            creating: false,
+            create_vcpus: 4,
+            create_memory_mib: 8192,
             action_busy: false,
             active_operation: None,
             refreshing: false,
@@ -113,6 +123,11 @@ impl Desktop {
                         {
                             this.selected = machines.first().map(|vm| vm.id.clone());
                         }
+                        if this.pending_delete.as_ref().is_some_and(|id| {
+                            !machines.iter().any(|vm| &vm.id == id && vm.state == "stopped")
+                        }) {
+                            this.pending_delete = None;
+                        }
                         if this.pending_force_stop.as_ref().is_some_and(|id| {
                             !machines.iter().any(|vm| {
                                 &vm.id == id && vm_state::allows("vm-force-stop", &vm.state)
@@ -134,6 +149,7 @@ impl Desktop {
                             vm.state = "unavailable".into();
                         }
                         this.pending_force_stop = None;
+                        this.pending_delete = None;
                     }
                 }
                 cx.notify();
@@ -292,6 +308,81 @@ impl Desktop {
         .detach();
     }
 
+    /// Создаёт новую Windows-конфигурацию, не создавая дисков и не запуская QEMU.
+    fn create_configuration(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy || self.refreshing {
+            return;
+        }
+        let sequence = (1_u32..=10_000)
+            .find(|number| !self.machines.iter().any(|vm| vm.id == format!("windows-{number}")));
+        let Some(number) = sequence else {
+            self.message = "Не удалось подобрать свободный ID ВМ".into();
+            return;
+        };
+        let id = format!("windows-{number}");
+        let name = format!("Windows 11 #{number}");
+        let vcpus = self.create_vcpus;
+        let memory_mib = self.create_memory_mib;
+        self.action_busy = true;
+        self.active_operation = Some("Создание конфигурации".into());
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move {
+                ipc::create_windows(&id, &name, vcpus, memory_mib)?;
+                Ok::<String, String>(id)
+            }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                this.active_operation = None;
+                match result {
+                    Ok(id) => {
+                        this.selected = Some(id);
+                        this.creating = false;
+                        this.message = "Конфигурация создана. Следующий шаг — подготовить диск, ISO и UEFI.".into();
+                        this.refresh(cx);
+                    }
+                    Err(error) => this.message = format!("Ошибка создания: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// Удаляет только выключенную конфигурацию после повторного нажатия.
+    fn request_delete(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy || self.refreshing {
+            return;
+        }
+        let Some(id) = self.selected.clone() else { return; };
+        if !self.machines.iter().any(|vm| vm.id == id && vm.state == "stopped") {
+            self.message = "Удалить можно только полностью выключенную ВМ".into();
+            return;
+        }
+        if self.pending_delete.as_deref() != Some(&id) {
+            self.pending_delete = Some(id);
+            self.message = "Повторно нажми Удалить конфигурацию для подтверждения. Файлы дисков и ISO сохранятся.".into();
+            return;
+        }
+        self.pending_delete = None;
+        self.action_busy = true;
+        self.active_operation = Some(format!("Удаление конфигурации: {id}"));
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { ipc::delete_configuration(&id) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                this.active_operation = None;
+                match result {
+                    Ok(()) => {
+                        this.selected = None;
+                        this.message = "Конфигурация удалена. QCOW2, ISO и UEFI-файлы не затронуты.".into();
+                        this.refresh(cx);
+                    }
+                    Err(error) => this.message = format!("Ошибка удаления: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     /// Создаёт интерактивную кнопку управления.
     fn action_button(
         label: &'static str,
@@ -328,6 +419,10 @@ impl Render for Desktop {
         let message = self.message.clone();
         let pending_force_stop = self.pending_force_stop.clone();
         let busy = self.action_busy;
+        let creating = self.creating;
+        let pending_delete = self.pending_delete.clone();
+        let vcpus = self.create_vcpus;
+        let memory_mib = self.create_memory_mib;
         let operation = self.active_operation.clone();
         let selected_state = self
             .machines
@@ -401,6 +496,63 @@ impl Render for Desktop {
                             .flex_col()
                             .gap_3()
                             .child(div().text_color(rgb(MUTED)).child("МОИ МАШИНЫ"))
+                            .child(
+                                div()
+                                    .id("create-vm")
+                                    .p_3()
+                                    .rounded_md()
+                                    .bg(rgb(ACCENT))
+                                    .text_color(rgb(BACKGROUND))
+                                    .child(if creating { "Отмена создания" } else { "+ Новая Windows 11" })
+                                    .when(!busy, |button| button.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                        this.creating = !this.creating;
+                                        this.pending_delete = None;
+                                        cx.notify();
+                                    }))),
+                            )
+                            .when(creating, |panel| panel.child(
+                                div()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(rgb(STROKE))
+                                    .p_3()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child("Конфигурация Windows 11")
+                                    .child(div().text_sm().text_color(rgb(MUTED)).child(format!("vCPU: {vcpus}")))
+                                    .child(div().flex().gap_2()
+                                        .child(div().id("cpu-less").p_2().bg(rgb(SURFACE)).child("− CPU")
+                                            .when(!busy && vcpus > 1, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                                this.create_vcpus -= 1;
+                                                cx.notify();
+                                            }))))
+                                        .child(div().id("cpu-more").p_2().bg(rgb(SURFACE)).child("+ CPU")
+                                            .when(!busy && vcpus < 32, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                                this.create_vcpus += 1;
+                                                cx.notify();
+                                            }))))
+                                    )
+                                    .child(div().text_sm().text_color(rgb(MUTED)).child(format!("RAM: {} ГиБ", memory_mib / 1024)))
+                                    .child(div().flex().gap_2()
+                                        .child(div().id("ram-less").p_2().bg(rgb(SURFACE)).child("− RAM")
+                                            .when(!busy && memory_mib > 4 * 1024, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                                this.create_memory_mib -= 1024;
+                                                cx.notify();
+                                            }))))
+                                        .child(div().id("ram-more").p_2().bg(rgb(SURFACE)).child("+ RAM")
+                                            .when(!busy && memory_mib < 64 * 1024, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                                this.create_memory_mib += 1024;
+                                                cx.notify();
+                                            }))))
+                                    )
+                                    .child(div().id("confirm-create").p_3().rounded_md().bg(rgb(ACCENT))
+                                        .text_color(rgb(BACKGROUND)).child("Создать конфигурацию")
+                                        .when(!busy, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                            this.create_configuration(cx);
+                                            cx.notify();
+                                        }))))
+                            ))
                             .children(machines.into_iter().enumerate().map(|(index, vm)| {
                                 let id = vm.id.clone();
                                 let is_selected = selected.as_deref() == Some(id.as_str());
@@ -443,6 +595,7 @@ impl Render for Desktop {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.selected = Some(id.clone());
                                         this.pending_force_stop = None;
+                                        this.pending_delete = None;
                                         cx.notify();
                                     }))
                             })),
@@ -477,6 +630,23 @@ impl Render for Desktop {
                                         )
                                     },
                                 ),
+                            ))
+                            .when(selected_state == "stopped" && !creating, |panel| panel.child(
+                                div()
+                                    .id("delete-vm")
+                                    .p_3()
+                                    .rounded_md()
+                                    .bg(rgb(DANGER))
+                                    .text_color(rgb(0xffffff))
+                                    .child(if pending_delete == selected && selected.is_some() {
+                                        "Подтвердить удаление конфигурации"
+                                    } else {
+                                        "Удалить конфигурацию"
+                                    })
+                                    .when(!busy, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                        this.request_delete(cx);
+                                        cx.notify();
+                                    })))
                             ))
                             .when_some(operation, |parent, operation| {
                                 parent.child(
