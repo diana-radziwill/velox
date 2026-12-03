@@ -244,6 +244,46 @@ impl Store {
                 }
                 Err(error) => json!({"ok": false, "error": error}),
             },
+            Some("update") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                let Some(saved) = self.machines.get(id) else {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                };
+                if self.supervisor.status(id).as_deref() != Ok("stopped") {
+                    return json!({"ok": false, "error": "нельзя изменять работающую ВМ"});
+                }
+                // ID и тип гостя не меняются: это предотвращает смену идентичности
+                // существующей ВМ и сохраняет привязанные носители.
+                let mut next = saved.config.clone();
+                let Some(vcpus) = request["vcpus"].as_u64().and_then(|n| u16::try_from(n).ok()) else {
+                    return json!({"ok": false, "error": "неверное количество vCPU"});
+                };
+                let Some(memory_mib) = request["memory_mib"].as_u64() else {
+                    return json!({"ok": false, "error": "неверный размер RAM"});
+                };
+                next.vcpus = vcpus;
+                next.memory_mib = memory_mib;
+                if next.guest == GuestOs::Windows
+                    && (next.vcpus > 32 || !(4096..=65536).contains(&next.memory_mib))
+                {
+                    return json!({"ok": false, "error": "Windows: 1–32 vCPU и 4096–65536 МиБ RAM"});
+                }
+                if let Err(errors) = validate(&next) {
+                    return json!({"ok": false, "error": format!("ошибки конфигурации: {errors:?}")});
+                }
+                let previous = self.machines.get_mut(id).map(|vm| {
+                    std::mem::replace(&mut vm.config, next)
+                });
+                if let Err(error) = self.persist() {
+                    if let (Some(vm), Some(old)) = (self.machines.get_mut(id), previous) {
+                        vm.config = old;
+                    }
+                    return json!({"ok": false, "error": error.to_string()});
+                }
+                json!({"ok": true, "id": id})
+            }
             Some("delete") => {
                 let Some(id) = request["id"].as_str() else {
                     return json!({"ok": false, "error": "не указан ID"});
@@ -492,6 +532,45 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("velox-store-{}-{stamp}", std::process::id()))
+    }
+
+    #[test]
+    fn updates_stopped_machine_and_persists_resources() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let machine = json!({
+            "id": "editable", "name": "Windows", "guest": "windows",
+            "vcpus": 4, "memory_mib": 6144
+        });
+        assert_eq!(store.handle(&json!({"command": "create", "machine": machine}))["ok"], true);
+        let reply = store.handle(&json!({
+            "command": "update", "id": "editable", "vcpus": 8, "memory_mib": 12288
+        }));
+        assert_eq!(reply["ok"], true);
+        let saved = Store::open(path.clone()).unwrap();
+        assert_eq!(saved.machines["editable"].config.vcpus, 8);
+        assert_eq!(saved.machines["editable"].config.memory_mib, 12288);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_resource_update_without_changing_original() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let machine = json!({
+            "id": "editable", "name": "Windows", "guest": "windows",
+            "vcpus": 4, "memory_mib": 6144
+        });
+        store.handle(&json!({"command": "create", "machine": machine}));
+        for (cpu, ram) in [(0, 8192), (33, 8192), (4, 1024), (4, 65537)] {
+            let response = store.handle(&json!({
+                "command": "update", "id": "editable", "vcpus": cpu, "memory_mib": ram
+            }));
+            assert_eq!(response["ok"], false);
+        }
+        assert_eq!(store.machines["editable"].config.vcpus, 4);
+        assert_eq!(store.machines["editable"].config.memory_mib, 6144);
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
