@@ -25,8 +25,11 @@ impl SwtpmProcess {
     /// # Ошибки
     /// Возвращает сбой запуска, прав доступа или ожидания сокета.
     pub fn start(vm_id: &str, state_dir: &Path) -> Result<Self, String> {
-        if vm_id.is_empty() || vm_id.len() > 64
-            || !vm_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        if vm_id.is_empty()
+            || vm_id.len() > 64
+            || !vm_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         {
             return Err("недопустимый ID для состояния TPM".into());
         }
@@ -44,8 +47,7 @@ impl SwtpmProcess {
             .ok_or("XDG_RUNTIME_DIR не задан")?
             .join("velox");
         ensure_private_directory(&runtime).map_err(|error| error.to_string())?;
-        static SERIAL: std::sync::atomic::AtomicU64 =
-            std::sync::atomic::AtomicU64::new(0);
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let socket = runtime.join(format!("tpm-{}-{serial}.sock", std::process::id()));
         if socket.as_os_str().len() >= 100 {
@@ -67,12 +69,15 @@ impl SwtpmProcess {
 
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
-            if fs::symlink_metadata(&socket)
-                .is_ok_and(|metadata| metadata.file_type().is_socket())
+            if fs::symlink_metadata(&socket).is_ok_and(|metadata| metadata.file_type().is_socket())
             {
                 return Ok(Self { child, socket });
             }
-            if child.try_wait().map_err(|error| error.to_string())?.is_some() {
+            if child
+                .try_wait()
+                .map_err(|error| error.to_string())?
+                .is_some()
+            {
                 return Err("swtpm завершился до создания сокета".into());
             }
             if Instant::now() >= deadline {
@@ -106,10 +111,14 @@ fn ensure_private_directory(path: &Path) -> io::Result<()> {
         builder.create(path)?;
     }
     let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink()
+    if !metadata.is_dir()
+        || metadata.file_type().is_symlink()
         || metadata.permissions().mode() & 0o077 != 0
     {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "TPM требует приватный каталог 0700"));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "TPM требует приватный каталог 0700",
+        ));
     }
     Ok(())
 }
