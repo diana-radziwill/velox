@@ -6,6 +6,7 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("velox-desktop поддерживает только Linux");
 
+mod file_picker;
 mod ipc;
 mod native_viewer;
 mod rfb;
@@ -18,6 +19,7 @@ use gpui::{
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use file_picker::MediaField;
 
 /// Палитра первой версии интерфейса.
 const BACKGROUND: u32 = 0x10141d;
@@ -59,6 +61,9 @@ struct Desktop {
     editing: Option<String>,
     edit_vcpus: u16,
     edit_memory_mib: u64,
+    /// Выбранная конфигурация для назначения Windows-носителей.
+    editing_media: Option<String>,
+    media_draft: ipc::MediaPaths,
     /// Запрещаем параллельные команды управления.
     action_busy: bool,
     /// Название активной операции для отображения в интерфейсе.
@@ -82,6 +87,8 @@ impl Desktop {
             editing: None,
             edit_vcpus: 4,
             edit_memory_mib: 8192,
+            editing_media: None,
+            media_draft: ipc::MediaPaths::default(),
             action_busy: false,
             active_operation: None,
             refreshing: false,
@@ -129,6 +136,11 @@ impl Desktop {
                             .is_some_and(|id| machines.iter().any(|vm| &vm.id == id))
                         {
                             this.selected = machines.first().map(|vm| vm.id.clone());
+                        }
+                        if this.editing_media.as_ref().is_some_and(|id| {
+                            !machines.iter().any(|vm| &vm.id == id && vm.state == "stopped")
+                        }) {
+                            this.editing_media = None;
                         }
                         if this.editing.as_ref().is_some_and(|id| {
                             !machines
@@ -434,6 +446,102 @@ impl Desktop {
         .detach();
     }
 
+    /// Показывает ранее сохранённые пути и открывает редактор носителей.
+    fn toggle_media(&mut self) {
+        let Some(id) = self.selected.as_ref() else { return; };
+        if self.editing_media.as_ref() == Some(id) {
+            self.editing_media = None;
+            return;
+        }
+        if let Some(machine) = self.machines.iter().find(|vm| &vm.id == id && vm.state == "stopped") {
+            self.media_draft = machine.media.clone().unwrap_or_default();
+            self.editing_media = Some(id.clone());
+            self.editing = None;
+            self.pending_delete = None;
+        }
+    }
+
+    /// Выбирает существующий файл через системный диалог, не блокируя GPUI.
+    fn pick_media(&mut self, field: MediaField, cx: &mut Context<Self>) {
+        if self.action_busy { return; }
+        let Some(id) = self.editing_media.clone() else { return; };
+        self.action_busy = true;
+        self.active_operation = Some("Выбор установочного носителя".into());
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { file_picker::pick(field) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                this.active_operation = None;
+                if this.editing_media.as_deref() != Some(&id) { return; }
+                match result {
+                    Ok(Some(path)) => {
+                        match field {
+                            MediaField::Disk => this.media_draft.disk = path,
+                            MediaField::Iso => this.media_draft.installer_iso = path,
+                            MediaField::OvmfCode => this.media_draft.ovmf_code = path,
+                            MediaField::OvmfVars => this.media_draft.ovmf_vars = path,
+                        }
+                        this.message = "Файл выбран. Нажми «Сохранить носители» для применения.".into();
+                    }
+                    Ok(None) => {}
+                    Err(error) => this.message = error,
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// Сохраняет четыре пути в демоне с серверной проверкой состояния ВМ.
+    fn save_media(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy || self.refreshing { return; }
+        let Some(id) = self.editing_media.clone() else { return; };
+        if !self.media_draft.complete() {
+            self.message = "Выбери все четыре существующих файла".into();
+            return;
+        }
+        let media = self.media_draft.clone();
+        self.action_busy = true;
+        self.active_operation = Some(format!("Подключение носителей: {id}"));
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { ipc::set_media(&id, &media) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                this.active_operation = None;
+                match result {
+                    Ok(()) => {
+                        this.editing_media = None;
+                        this.message = "Пути носителей сохранены. Сами файлы не изменены.".into();
+                        this.refresh(cx);
+                    }
+                    Err(error) => this.message = format!("Ошибка подключения: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// Создаёт кнопку выбора конкретного установочного носителя.
+    fn media_button(field: MediaField, active: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id(match field {
+                MediaField::Disk => "pick-disk",
+                MediaField::Iso => "pick-iso",
+                MediaField::OvmfCode => "pick-code",
+                MediaField::OvmfVars => "pick-vars",
+            })
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(STROKE))
+            .child(field.label())
+            .when(active, |button| {
+                button.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    this.pick_media(field, cx);
+                    cx.notify();
+                }))
+            })
+    }
+
     /// Удаляет только выключенную конфигурацию после повторного нажатия.
     fn request_delete(&mut self, cx: &mut Context<Self>) {
         if self.action_busy || self.refreshing {
@@ -523,6 +631,8 @@ impl Render for Desktop {
         let editing = self.editing.clone();
         let edit_vcpus = self.edit_vcpus;
         let edit_memory_mib = self.edit_memory_mib;
+        let editing_media = self.editing_media.clone();
+        let media = self.media_draft.clone();
         let operation = self.active_operation.clone();
         let selected_state = self
             .machines
@@ -818,6 +928,63 @@ impl Render for Desktop {
                                     },
                                 ),
                             ))
+                            .when(selected_state == "stopped" && !creating, |panel| {
+                                panel.child(
+                                    div()
+                                        .id("media-configuration")
+                                        .p_3()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgb(STROKE))
+                                        .child(if editing_media == selected && selected.is_some() {
+                                            "Закрыть настройку носителей"
+                                        } else {
+                                            "Настроить ISO / QCOW2 / UEFI"
+                                        })
+                                        .when(!busy, |button| button.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_media();
+                                            cx.notify();
+                                        })))
+                                )
+                            })
+                            .when(editing_media == selected && selected.is_some() && !creating, |panel| {
+                                panel.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .p_3()
+                                        .border_1()
+                                        .border_color(rgb(STROKE))
+                                        .child("Существующие файлы Windows")
+                                        .child(Self::media_button(MediaField::Disk, !busy, cx))
+                                        .child(div().text_sm().text_color(rgb(MUTED)).child(if media.disk.is_empty() { "Диск не выбран".into() } else { media.disk.clone() }))
+                                        .child(Self::media_button(MediaField::Iso, !busy, cx))
+                                        .child(div().text_sm().text_color(rgb(MUTED)).child(if media.installer_iso.is_empty() { "ISO не выбран".into() } else { media.installer_iso.clone() }))
+                                        .child(Self::media_button(MediaField::OvmfCode, !busy, cx))
+                                        .child(div().text_sm().text_color(rgb(MUTED)).child(if media.ovmf_code.is_empty() { "OVMF_CODE не выбран".into() } else { media.ovmf_code.clone() }))
+                                        .child(Self::media_button(MediaField::OvmfVars, !busy, cx))
+                                        .child(div().text_sm().text_color(rgb(MUTED)).child(if media.ovmf_vars.is_empty() { "OVMF_VARS не выбран".into() } else { media.ovmf_vars.clone() }))
+                                        .child(
+                                            div()
+                                                .id("save-media")
+                                                .p_3()
+                                                .rounded_md()
+                                                .bg(rgb(if !busy && media.complete() { ACCENT } else { BACKGROUND }))
+                                                .text_color(rgb(if !busy && media.complete() { BACKGROUND } else { MUTED }))
+                                                .child("Сохранить носители")
+                                                .when(!busy && media.complete(), |b| {
+                                                    b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                                        this.save_media(cx);
+                                                        cx.notify();
+                                                    }))
+                                                })
+                                        )
+                                        .child(div().text_sm().text_color(rgb(MUTED)).child(
+                                            "Выбираются только существующие файлы. Создание дисков и UEFI NVRAM — следующий этап."
+                                        ))
+                                )
+                            })
                             .when(selected_state == "stopped" && !creating, |panel| {
                                 panel.child(
                                     div()
