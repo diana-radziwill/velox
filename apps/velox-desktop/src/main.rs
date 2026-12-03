@@ -131,7 +131,9 @@ impl Desktop {
                             this.selected = machines.first().map(|vm| vm.id.clone());
                         }
                         if this.editing.as_ref().is_some_and(|id| {
-                            !machines.iter().any(|vm| &vm.id == id && vm.state == "stopped")
+                            !machines
+                                .iter()
+                                .any(|vm| &vm.id == id && vm.state == "stopped")
                         }) {
                             this.editing = None;
                         }
@@ -375,12 +377,18 @@ impl Desktop {
 
     /// Открывает панель редактирования выбранной выключенной конфигурации.
     fn toggle_edit(&mut self) {
-        let Some(id) = self.selected.as_ref() else { return; };
+        let Some(id) = self.selected.as_ref() else {
+            return;
+        };
         if self.editing.as_ref() == Some(id) {
             self.editing = None;
             return;
         }
-        if let Some(vm) = self.machines.iter().find(|vm| &vm.id == id && vm.state == "stopped") {
+        if let Some(vm) = self
+            .machines
+            .iter()
+            .find(|vm| &vm.id == id && vm.state == "stopped")
+        {
             self.edit_vcpus = vm.vcpus.clamp(1, 32) as u16;
             self.edit_memory_mib = vm.memory_mib.clamp(4096, 65536);
             self.editing = Some(id.clone());
@@ -390,9 +398,17 @@ impl Desktop {
 
     /// Сохраняет новые ресурсы через IPC, оставляя предыдущие при ошибке.
     fn save_edit(&mut self, cx: &mut Context<Self>) {
-        if self.action_busy || self.refreshing { return; }
-        let Some(id) = self.editing.clone() else { return; };
-        if !self.machines.iter().any(|vm| vm.id == id && vm.state == "stopped") {
+        if self.action_busy || self.refreshing {
+            return;
+        }
+        let Some(id) = self.editing.clone() else {
+            return;
+        };
+        if !self
+            .machines
+            .iter()
+            .any(|vm| vm.id == id && vm.state == "stopped")
+        {
             self.message = "Изменять можно только выключенную ВМ".into();
             return;
         }
@@ -401,9 +417,9 @@ impl Desktop {
         self.action_busy = true;
         self.active_operation = Some(format!("Сохранение параметров: {id}"));
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move {
-                ipc::update_resources(&id, vcpus, memory_mib)
-            }).await;
+            let result = cx
+                .background_spawn(async move { ipc::update_resources(&id, vcpus, memory_mib) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
                 this.active_operation = None;
@@ -417,7 +433,8 @@ impl Desktop {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// Удаляет только выключенную конфигурацию после повторного нажатия.
@@ -801,59 +818,146 @@ impl Render for Desktop {
                                     },
                                 ),
                             ))
-                            .when(selected_state == "stopped" && !creating, |panel| panel.child(
-                                div()
-                                    .id("edit-vm")
-                                    .p_3()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(rgb(STROKE))
-                                    .child(if editing == selected && selected.is_some() {
-                                        "Отмена редактирования"
-                                    } else {
-                                        "Настроить CPU и RAM"
-                                    })
-                                    .when(!busy, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_edit();
-                                        cx.notify();
-                                    })))
-                            ))
-                            .when(editing == selected && selected.is_some() && !creating, |panel| panel.child(
-                                div().flex().flex_col().gap_3().p_3().border_1().border_color(rgb(STROKE))
-                                    .child(format!("vCPU: {edit_vcpus}"))
-                                    .child(div().flex().gap_2()
-                                        .child(div().id("edit-cpu-less").p_2().bg(rgb(BACKGROUND)).child("− CPU")
-                                            .when(!busy && edit_vcpus > 1, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                                this.edit_vcpus -= 1;
-                                                cx.notify();
-                                            }))))
-                                        .child(div().id("edit-cpu-more").p_2().bg(rgb(BACKGROUND)).child("+ CPU")
-                                            .when(!busy && edit_vcpus < 32, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                                this.edit_vcpus += 1;
-                                                cx.notify();
-                                            }))))
+                            .when(selected_state == "stopped" && !creating, |panel| {
+                                panel.child(
+                                    div()
+                                        .id("edit-vm")
+                                        .p_3()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgb(STROKE))
+                                        .child(if editing == selected && selected.is_some() {
+                                            "Отмена редактирования"
+                                        } else {
+                                            "Настроить CPU и RAM"
+                                        })
+                                        .when(!busy, |b| {
+                                            b.cursor_pointer().on_click(cx.listener(
+                                                |this, _, _, cx| {
+                                                    this.toggle_edit();
+                                                    cx.notify();
+                                                },
+                                            ))
+                                        }),
+                                )
+                            })
+                            .when(
+                                editing == selected && selected.is_some() && !creating,
+                                |panel| {
+                                    panel.child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_3()
+                                            .p_3()
+                                            .border_1()
+                                            .border_color(rgb(STROKE))
+                                            .child(format!("vCPU: {edit_vcpus}"))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .id("edit-cpu-less")
+                                                            .p_2()
+                                                            .bg(rgb(BACKGROUND))
+                                                            .child("− CPU")
+                                                            .when(!busy && edit_vcpus > 1, |b| {
+                                                                b.cursor_pointer().on_click(
+                                                                    cx.listener(
+                                                                        |this, _, _, cx| {
+                                                                            this.edit_vcpus -= 1;
+                                                                            cx.notify();
+                                                                        },
+                                                                    ),
+                                                                )
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("edit-cpu-more")
+                                                            .p_2()
+                                                            .bg(rgb(BACKGROUND))
+                                                            .child("+ CPU")
+                                                            .when(!busy && edit_vcpus < 32, |b| {
+                                                                b.cursor_pointer().on_click(
+                                                                    cx.listener(
+                                                                        |this, _, _, cx| {
+                                                                            this.edit_vcpus += 1;
+                                                                            cx.notify();
+                                                                        },
+                                                                    ),
+                                                                )
+                                                            }),
+                                                    ),
+                                            )
+                                            .child(format!("RAM: {} ГиБ", edit_memory_mib / 1024))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .id("edit-ram-less")
+                                                            .p_2()
+                                                            .bg(rgb(BACKGROUND))
+                                                            .child("− RAM")
+                                                            .when(
+                                                                !busy && edit_memory_mib > 4096,
+                                                                |b| {
+                                                                    b.cursor_pointer()
+                                                                        .on_click(cx.listener(
+                                                                        |this, _, _, cx| {
+                                                                            this.edit_memory_mib -=
+                                                                                1024;
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                },
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("edit-ram-more")
+                                                            .p_2()
+                                                            .bg(rgb(BACKGROUND))
+                                                            .child("+ RAM")
+                                                            .when(
+                                                                !busy && edit_memory_mib < 65536,
+                                                                |b| {
+                                                                    b.cursor_pointer()
+                                                                        .on_click(cx.listener(
+                                                                        |this, _, _, cx| {
+                                                                            this.edit_memory_mib +=
+                                                                                1024;
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                },
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("save-vm-resources")
+                                                    .p_3()
+                                                    .rounded_md()
+                                                    .bg(rgb(ACCENT))
+                                                    .text_color(rgb(BACKGROUND))
+                                                    .child("Сохранить параметры")
+                                                    .when(!busy, |b| {
+                                                        b.cursor_pointer().on_click(cx.listener(
+                                                            |this, _, _, cx| {
+                                                                this.save_edit(cx);
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                    }),
+                                            ),
                                     )
-                                    .child(format!("RAM: {} ГиБ", edit_memory_mib / 1024))
-                                    .child(div().flex().gap_2()
-                                        .child(div().id("edit-ram-less").p_2().bg(rgb(BACKGROUND)).child("− RAM")
-                                            .when(!busy && edit_memory_mib > 4096, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                                this.edit_memory_mib -= 1024;
-                                                cx.notify();
-                                            }))))
-                                        .child(div().id("edit-ram-more").p_2().bg(rgb(BACKGROUND)).child("+ RAM")
-                                            .when(!busy && edit_memory_mib < 65536, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                                this.edit_memory_mib += 1024;
-                                                cx.notify();
-                                            }))))
-                                    )
-                                    .child(div().id("save-vm-resources").p_3().rounded_md()
-                                        .bg(rgb(ACCENT)).text_color(rgb(BACKGROUND))
-                                        .child("Сохранить параметры")
-                                        .when(!busy, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_edit(cx);
-                                            cx.notify();
-                                        }))))
-                            ))
+                                },
+                            )
                             .when(selected_state == "stopped" && !creating, |panel| {
                                 panel.child(
                                     div()
