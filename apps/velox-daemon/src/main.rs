@@ -244,6 +244,33 @@ impl Store {
                 }
                 Err(error) => json!({"ok": false, "error": error}),
             },
+            Some("delete") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                if !self.machines.contains_key(id) {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                }
+                // Проверяем действительное состояние через QMP, а не только
+                // наличие записи в supervisor: завершённый процесс допустимо удалить.
+                match self.supervisor.status(id) {
+                    Ok(status) if status == "stopped" => {}
+                    Ok(_) => return json!({
+                        "ok": false, "error": "сначала полностью выключи ВМ"
+                    }),
+                    Err(error) => return json!({"ok": false, "error": error}),
+                }
+                let Some(previous) = self.machines.remove(id) else {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                };
+                if let Err(error) = self.persist() {
+                    self.machines.insert(id.to_owned(), previous);
+                    return json!({"ok": false, "error": error.to_string()});
+                }
+                // Удаляется только запись в machines.json. ISO, QCOW2 и OVMF
+                // остаются на диске пользователя во избежание потери данных.
+                json!({"ok": true, "id": id, "files_preserved": true})
+            }
             Some("media-set") => {
                 let Some(id) = request["id"].as_str() else {
                     return json!({"ok": false, "error": "не указан ID"});
@@ -463,6 +490,31 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("velox-store-{}-{stamp}", std::process::id()))
+    }
+
+    #[test]
+    fn deletes_stopped_configuration_without_deleting_media() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let machine = json!({
+            "id": "deletable", "name": "Windows",
+            "guest": "windows", "vcpus": 4, "memory_mib": 6144
+        });
+        assert_eq!(store.handle(&json!({"command": "create", "machine": machine}))["ok"], true);
+        let response = store.handle(&json!({"command": "delete", "id": "deletable"}));
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["files_preserved"], true);
+        assert!(Store::open(path.clone()).unwrap().machines.is_empty());
+        assert_eq!(store.handle(&json!({"command": "delete", "id": "deletable"}))["ok"], false);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn refuses_delete_without_known_id() {
+        let path = test_path();
+        let mut store = Store::open(path).unwrap();
+        assert_eq!(store.handle(&json!({"command": "delete"}))["ok"], false);
+        assert_eq!(store.handle(&json!({"command": "delete", "id": "missing"}))["ok"], false);
     }
 
     #[test]
