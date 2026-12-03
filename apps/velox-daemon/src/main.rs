@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use velox_config::validate;
 use velox_domain::{GuestOs, VmConfig, VmId};
-use velox_qemu::WindowsMedia;
+use velox_qemu::{WindowsMedia, create_qcow2, initialize_uefi_vars};
 
 const MAX_REQUEST: u64 = 65_536;
 
@@ -342,6 +342,75 @@ impl Store {
                 // остаются на диске пользователя во избежание потери данных.
                 json!({"ok": true, "id": id, "files_preserved": true})
             }
+            Some("media-provision") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                let Some(saved) = self.machines.get(id) else {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                };
+                if saved.config.guest != GuestOs::Windows {
+                    return json!({"ok": false, "error": "подготовка носителей доступна только Windows"});
+                }
+                if self.supervisor.status(id).as_deref() != Ok("stopped") {
+                    return json!({"ok": false, "error": "сначала полностью выключи ВМ"});
+                }
+                let Some(size_gib) = request["size_gib"]
+                    .as_u64()
+                    .and_then(|value| u32::try_from(value).ok())
+                else {
+                    return json!({"ok": false, "error": "неверный размер диска"});
+                };
+                if !(64..=2048).contains(&size_gib) {
+                    return json!({"ok": false, "error": "размер Windows-диска: 64–2048 ГиБ"});
+                }
+                let Some(template) = request["vars_template"].as_str() else {
+                    return json!({"ok": false, "error": "не выбран шаблон OVMF_VARS"});
+                };
+                let template = Path::new(template);
+                if !template.is_absolute()
+                    || !fs::metadata(template).is_ok_and(|meta| meta.is_file())
+                {
+                    return json!({"ok": false, "error": "шаблон OVMF_VARS не существует"});
+                }
+                // Создаём файлы только под приватным state-dir Velox. Имя
+                // каталога берём из уже проверенного идентификатора VmId.
+                let Some(parent) = self.path.parent() else {
+                    return json!({"ok": false, "error": "нет каталога состояния Velox"});
+                };
+                let root = parent.join("vms");
+                if let Err(error) = private_dir(&root) {
+                    return json!({"ok": false, "error": error.to_string()});
+                }
+                let destination = root.join(id);
+                if let Err(error) = private_dir(&destination) {
+                    return json!({"ok": false, "error": error.to_string()});
+                }
+                let disk = destination.join("system.qcow2");
+                let vars = destination.join("OVMF_VARS.fd");
+                if disk.exists() || vars.exists() {
+                    return json!({
+                        "ok": false,
+                        "error": "носители этой ВМ уже существуют; перезапись запрещена"
+                    });
+                }
+                // Никогда не копируем шаблон VARS поверх уже существующего файла
+                // и не удаляем пользовательские файлы при сбое QEMU.
+                if let Err(error) = initialize_uefi_vars(template, &vars) {
+                    return json!({"ok": false, "error": format!("ошибка UEFI VARS: {error}")});
+                }
+                if let Err(error) = create_qcow2(Path::new("qemu-img"), &disk, size_gib) {
+                    let _ = fs::remove_file(&vars);
+                    return json!({"ok": false, "error": format!("ошибка QCOW2: {error}")});
+                }
+                // Привязка носителей — отдельное подтверждаемое действие:
+                // существующая конфигурация и чужие ISO/диски не изменяются.
+                json!({
+                    "ok": true, "disk": disk.to_string_lossy(),
+                    "ovmf_vars": vars.to_string_lossy(),
+                    "size_gib": size_gib
+                })
+            }
             Some("media-set") => {
                 let Some(id) = request["id"].as_str() else {
                     return json!({"ok": false, "error": "не указан ID"});
@@ -564,6 +633,29 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("velox-store-{}-{stamp}", std::process::id()))
+    }
+
+    #[test]
+    fn provision_refuses_missing_template_and_too_small_disk() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let machine = json!({
+            "id": "test", "name": "Windows", "guest": "windows",
+            "vcpus": 4, "memory_mib": 8192
+        });
+        store.handle(&json!({"command": "create", "machine": machine}));
+        let missing = store.handle(&json!({
+            "command": "media-provision", "id": "test",
+            "size_gib": 80, "vars_template": "/tmp/velox-no-such-template.fd"
+        }));
+        assert_eq!(missing["ok"], false);
+        let invalid = store.handle(&json!({
+            "command": "media-provision", "id": "test",
+            "size_gib": 8, "vars_template": "/tmp/velox-no-such-template.fd"
+        }));
+        assert_eq!(invalid["ok"], false);
+        assert!(store.machines["test"].media.is_none());
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
