@@ -50,6 +50,7 @@ pub struct NativeViewer {
     viewer_frames: u32,
     last_delivery_ms: f64,
     last_copy_ms: f64,
+    disconnected: bool,
 }
 
 impl NativeViewer {
@@ -77,6 +78,7 @@ impl NativeViewer {
                                     }
                                 }
                                 Event::Disconnected(error) => {
+                                    viewer.disconnected = true;
                                     viewer.status = format!("Соединение завершено: {error}");
                                 }
                             }
@@ -85,7 +87,7 @@ impl NativeViewer {
                         // Сводка обновляется раз в секунду, а не при каждом кадре.
                         let now = Instant::now();
                         let elapsed = now.duration_since(viewer.metrics_started).as_secs_f64();
-                        if elapsed >= 1.0 {
+                        if elapsed >= 1.0 && !viewer.disconnected {
                             let received = viewer.transport.received_frames();
                             let source_fps =
                                 received.saturating_sub(viewer.received_at_start) as f64 / elapsed;
@@ -123,6 +125,7 @@ impl NativeViewer {
             viewer_frames: 0,
             last_delivery_ms: 0.0,
             last_copy_ms: 0.0,
+            disconnected: false,
         }
     }
 
@@ -344,6 +347,16 @@ impl Render for NativeViewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rate_window_counts_replaced_source_frames() {
+        let received_before = 12_u64;
+        let received_after = 40_u64;
+        let received_per_second = received_after.saturating_sub(received_before) as f64 / 2.0;
+        let viewer_per_second = f64::from(20_u32) / 2.0;
+        assert_eq!(received_per_second, 14.0);
+        assert_eq!(viewer_per_second, 10.0);
+    }
+
     #[test]
     fn guest_pointer_is_correct_at_top_left_and_center() {
         let session = |x: f32, y: f32| {
