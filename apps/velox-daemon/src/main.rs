@@ -145,7 +145,10 @@ fn validate_media_files(media: &WindowsMedia) -> Result<(), String> {
         ("OVMF_VARS", &media.ovmf_vars),
     ] {
         if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
-            return Err(format!("{name}: файл не найден или недоступен: {}", path.display()));
+            return Err(format!(
+                "{name}: файл не найден или недоступен: {}",
+                path.display()
+            ));
         }
     }
     if media.disk == media.ovmf_vars {
@@ -709,7 +712,10 @@ mod tests {
             "id": "test", "name": "Windows", "guest": "windows",
             "vcpus": 4, "memory_mib": 6144
         });
-        assert_eq!(store.handle(&json!({"command": "create", "machine": machine}))["ok"], true);
+        assert_eq!(
+            store.handle(&json!({"command": "create", "machine": machine}))["ok"],
+            true
+        );
         let media = json!({
             "disk": disk, "installer_iso": iso, "ovmf_code": code, "ovmf_vars": vars
         });
