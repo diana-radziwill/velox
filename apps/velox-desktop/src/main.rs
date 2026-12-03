@@ -64,6 +64,8 @@ struct Desktop {
     /// Выбранная конфигурация для назначения Windows-носителей.
     editing_media: Option<String>,
     media_draft: ipc::MediaPaths,
+    /// Размер нового системного QCOW2 в ГиБ.
+    storage_size_gib: u32,
     /// Запрещаем параллельные команды управления.
     action_busy: bool,
     /// Название активной операции для отображения в интерфейсе.
@@ -89,6 +91,7 @@ impl Desktop {
             edit_memory_mib: 8192,
             editing_media: None,
             media_draft: ipc::MediaPaths::default(),
+            storage_size_gib: 80,
             action_busy: false,
             active_operation: None,
             refreshing: false,
@@ -545,6 +548,43 @@ impl Desktop {
         .detach();
     }
 
+    /// Создаёт новый диск и отдельную UEFI NVRAM, не трогая старые носители.
+    fn provision_storage(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy || self.refreshing { return; }
+        let Some(id) = self.editing_media.clone() else { return; };
+        if !self.media_draft.disk.is_empty() {
+            self.message = "Новый диск можно создать только когда поле QCOW2 пустое".into();
+            return;
+        }
+        let template = self.media_draft.ovmf_vars.clone();
+        if template.is_empty() {
+            self.message = "Сначала выбери шаблон OVMF_VARS через кнопку выбора файла".into();
+            return;
+        }
+        let size_gib = self.storage_size_gib;
+        self.action_busy = true;
+        self.active_operation = Some(format!("Создание QCOW2 и UEFI NVRAM: {id}"));
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move {
+                ipc::provision_storage(&id, size_gib, &template)
+            }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                this.active_operation = None;
+                if this.editing_media.as_deref() != Some(&id) { return; }
+                match result {
+                    Ok(paths) => {
+                        this.media_draft.disk = paths.disk;
+                        this.media_draft.ovmf_vars = paths.ovmf_vars;
+                        this.message = "Новые QCOW2 и OVMF_VARS созданы. Выбери ISO и OVMF_CODE, затем сохрани носители.".into();
+                    }
+                    Err(error) => this.message = format!("Ошибка создания носителей: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     /// Создаёт кнопку выбора конкретного установочного носителя.
     fn media_button(field: MediaField, active: bool, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -660,6 +700,7 @@ impl Render for Desktop {
         let edit_memory_mib = self.edit_memory_mib;
         let editing_media = self.editing_media.clone();
         let media = self.media_draft.clone();
+        let storage_size_gib = self.storage_size_gib;
         let operation = self.active_operation.clone();
         let selected_state = self
             .machines
@@ -991,6 +1032,33 @@ impl Render for Desktop {
                                         .border_1()
                                         .border_color(rgb(STROKE))
                                         .child("Существующие файлы Windows")
+                                        .child("Создание нового диска и персональной UEFI NVRAM")
+                                        .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Размер нового QCOW2: {storage_size_gib} ГиБ")))
+                                        .child(div().flex().gap_2()
+                                            .child(div().id("new-disk-smaller").p_2().bg(rgb(BACKGROUND)).child("− 16 ГиБ")
+                                                .when(!busy && storage_size_gib > 64, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                                    this.storage_size_gib -= 16;
+                                                    cx.notify();
+                                                }))))
+                                            .child(div().id("new-disk-larger").p_2().bg(rgb(BACKGROUND)).child("+ 16 ГиБ")
+                                                .when(!busy && storage_size_gib < 512, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                                    this.storage_size_gib += 16;
+                                                    cx.notify();
+                                                }))))
+                                        )
+                                        .child(div().text_sm().text_color(rgb(MUTED)).child("Чтобы создать новый диск, оставь QCOW2 пустым и выбери шаблон OVMF_VARS ниже. Существующие файлы не перезаписываются."))
+                                        .child(div().id("prepare-new-storage").p_3().rounded_md()
+                                            .border_1().border_color(rgb(ACCENT))
+                                            .child("Создать новый QCOW2 + NVRAM")
+                                            .when(!busy && media.disk.is_empty() && !media.ovmf_vars.is_empty(), |b| {
+                                                b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                                    this.provision_storage(cx);
+                                                    cx.notify();
+                                                }))
+                                            })
+                                        )
+                                        .child("Подключить существующие файлы")
+
                                         .child(Self::media_button(MediaField::Disk, !busy, cx))
                                         .child(div().text_sm().text_color(rgb(MUTED)).child(if media.disk.is_empty() { "Диск не выбран".into() } else { media.disk.clone() }))
                                         .child(Self::media_button(MediaField::Iso, !busy, cx))
