@@ -255,9 +255,11 @@ impl Store {
                 // наличие записи в supervisor: завершённый процесс допустимо удалить.
                 match self.supervisor.status(id) {
                     Ok(status) if status == "stopped" => {}
-                    Ok(_) => return json!({
-                        "ok": false, "error": "сначала полностью выключи ВМ"
-                    }),
+                    Ok(_) => {
+                        return json!({
+                            "ok": false, "error": "сначала полностью выключи ВМ"
+                        });
+                    }
                     Err(error) => return json!({"ok": false, "error": error}),
                 }
                 let Some(previous) = self.machines.remove(id) else {
@@ -500,12 +502,18 @@ mod tests {
             "id": "deletable", "name": "Windows",
             "guest": "windows", "vcpus": 4, "memory_mib": 6144
         });
-        assert_eq!(store.handle(&json!({"command": "create", "machine": machine}))["ok"], true);
+        assert_eq!(
+            store.handle(&json!({"command": "create", "machine": machine}))["ok"],
+            true
+        );
         let response = store.handle(&json!({"command": "delete", "id": "deletable"}));
         assert_eq!(response["ok"], true);
         assert_eq!(response["files_preserved"], true);
         assert!(Store::open(path.clone()).unwrap().machines.is_empty());
-        assert_eq!(store.handle(&json!({"command": "delete", "id": "deletable"}))["ok"], false);
+        assert_eq!(
+            store.handle(&json!({"command": "delete", "id": "deletable"}))["ok"],
+            false
+        );
         fs::remove_file(path).unwrap();
     }
 
@@ -514,7 +522,10 @@ mod tests {
         let path = test_path();
         let mut store = Store::open(path).unwrap();
         assert_eq!(store.handle(&json!({"command": "delete"}))["ok"], false);
-        assert_eq!(store.handle(&json!({"command": "delete", "id": "missing"}))["ok"], false);
+        assert_eq!(
+            store.handle(&json!({"command": "delete", "id": "missing"}))["ok"],
+            false
+        );
     }
 
     #[test]
