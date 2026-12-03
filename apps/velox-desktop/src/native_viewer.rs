@@ -39,21 +39,25 @@ impl Viewport {
     }
 
     /// Преобразует координаты окна в координаты гостя, исключая letterbox-поля.
-    fn guest_position(self, x: f32, y: f32, guest_width: u16, guest_height: u16) -> Option<(u16, u16)> {
+    fn guest_position(
+        self,
+        x: f32,
+        y: f32,
+        guest_width: u16,
+        guest_height: u16,
+    ) -> Option<(u16, u16)> {
         if guest_width == 0 || guest_height == 0 {
             return None;
         }
-        let scale = (self.width / f32::from(guest_width))
-            .min(self.height / f32::from(guest_height));
+        let scale =
+            (self.width / f32::from(guest_width)).min(self.height / f32::from(guest_height));
         let content_width = f32::from(guest_width) * scale;
         let content_height = f32::from(guest_height) * scale;
         let left = self.left + (self.width - content_width) / 2.0;
         let top = self.top + (self.height - content_height) / 2.0;
         let local_x = x - left;
         let local_y = y - top;
-        if local_x < 0.0 || local_y < 0.0
-            || local_x >= content_width || local_y >= content_height
-        {
+        if local_x < 0.0 || local_y < 0.0 || local_x >= content_width || local_y >= content_height {
             return None;
         }
         let gx = (local_x / scale) as u16;
@@ -308,10 +312,8 @@ fn keysym(name: &str) -> Option<u32> {
 impl Render for NativeViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bounds = window.bounds();
-        let viewport = Viewport::from_window(
-            f32::from(bounds.size.width),
-            f32::from(bounds.size.height),
-        );
+        let viewport =
+            Viewport::from_window(f32::from(bounds.size.width), f32::from(bounds.size.height));
         self.viewport = viewport;
         let image = self.image.clone();
         let title = self.title.clone();
@@ -447,7 +449,10 @@ mod tests {
             viewport.guest_position(left + 640.0 * scale, top + 400.0 * scale, 1280, 800),
             Some((640, 400))
         );
-        assert_eq!(viewport.guest_position(viewport.left, viewport.top, 1280, 800), None);
+        assert_eq!(
+            viewport.guest_position(viewport.left, viewport.top, 1280, 800),
+            None
+        );
         let resized = Viewport::from_window(1450.0, 950.0);
         let resized_scale = (resized.width / 1280.0).min(resized.height / 800.0);
         let resized_left = resized.left + (resized.width - 1280.0 * resized_scale) / 2.0;
