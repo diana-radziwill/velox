@@ -978,8 +978,14 @@ mod tests {
         let path = test_path();
         let folder = test_path();
         fs::create_dir(&folder).unwrap();
-        let files = ["disk.qcow2", "win.iso", "OVMF_CODE.4m.fd",
-            "OVMF_VARS.4m.fd", "OVMF_CODE.secboot.4m.fd", "OVMF_VARS.secboot.fd"];
+        let files = [
+            "disk.qcow2",
+            "win.iso",
+            "OVMF_CODE.4m.fd",
+            "OVMF_VARS.4m.fd",
+            "OVMF_CODE.secboot.4m.fd",
+            "OVMF_VARS.secboot.fd",
+        ];
         for file in files {
             fs::write(folder.join(file), b"test").unwrap();
         }
@@ -1010,13 +1016,19 @@ mod tests {
         assert_eq!(disabled["ok"], true);
         let reopened = Store::open(path.clone()).unwrap();
         assert!(!reopened.machines["test"].secure_boot_enabled);
-        assert_eq!(reopened.machines["test"].media.as_ref().unwrap().ovmf_vars, original.ovmf_vars);
+        assert_eq!(
+            reopened.machines["test"].media.as_ref().unwrap().ovmf_vars,
+            original.ovmf_vars
+        );
         let enabled = store.handle(&json!({"command": "secure-boot-prepare", "id": "test"}));
         assert_eq!(enabled["ok"], true);
         assert_eq!(enabled["reused"], true);
         let reopened = Store::open(path.clone()).unwrap();
         assert!(reopened.machines["test"].secure_boot_enabled);
-        assert_eq!(reopened.machines["test"].media.as_ref().unwrap().ovmf_vars, prepared.ovmf_vars);
+        assert_eq!(
+            reopened.machines["test"].media.as_ref().unwrap().ovmf_vars,
+            prepared.ovmf_vars
+        );
         fs::remove_dir_all(folder).unwrap();
         fs::remove_file(path).unwrap();
     }
