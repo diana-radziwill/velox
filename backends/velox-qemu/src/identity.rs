@@ -58,7 +58,7 @@ pub fn apply_windows_identity(
     let adapter = command
         .args
         .iter_mut()
-        .find(|arg| arg == &&OsString::from("e1000,netdev=net0"))
+        .find(|arg| arg.to_str() == Some("e1000,netdev=net0"))
         .ok_or("не найден сетевой адаптер e1000 в профиле Windows")?;
     *adapter = format!("e1000,netdev=net0,mac={}", identity.mac).into();
     command.args.extend([
