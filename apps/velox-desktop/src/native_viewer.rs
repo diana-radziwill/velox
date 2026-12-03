@@ -209,6 +209,37 @@ fn keysym(name: &str) -> Option<u32> {
         "backspace" => 0xff08,
         "delete" => 0xffff,
         "space" => 0x20,
+        "shift" | "shiftleft" | "shift-left" | "leftshift" => 0xffe1,
+        "shiftright" | "shift-right" | "rightshift" => 0xffe2,
+        "control" | "ctrl" | "controlleft" | "control-left" | "leftcontrol" => 0xffe3,
+        "controlright" | "control-right" | "rightcontrol" => 0xffe4,
+        "alt" | "altleft" | "alt-left" | "leftalt" => 0xffe9,
+        "altright" | "alt-right" | "rightalt" | "altgraph" | "altgr" => 0xffea,
+        "super" | "meta" | "win" | "superleft" | "super-left" | "metaleft" => 0xffeb,
+        "superright" | "super-right" | "metaright" => 0xffec,
+        "capslock" | "caps-lock" | "caps_lock" => 0xffe5,
+        "numlock" | "num-lock" | "num_lock" => 0xff7f,
+        "scrolllock" | "scroll-lock" | "scroll_lock" => 0xff14,
+        "insert" => 0xff63,
+        "printscreen" | "print-screen" | "print_screen" => 0xff61,
+        "pause" | "break" => 0xff13,
+        "menu" | "contextmenu" => 0xff67,
+        "kp0" | "numpad0" => 0xffb0,
+        "kp1" | "numpad1" => 0xffb1,
+        "kp2" | "numpad2" => 0xffb2,
+        "kp3" | "numpad3" => 0xffb3,
+        "kp4" | "numpad4" => 0xffb4,
+        "kp5" | "numpad5" => 0xffb5,
+        "kp6" | "numpad6" => 0xffb6,
+        "kp7" | "numpad7" => 0xffb7,
+        "kp8" | "numpad8" => 0xffb8,
+        "kp9" | "numpad9" => 0xffb9,
+        "kpdecimal" | "numpaddecimal" => 0xffae,
+        "kpenter" | "numpadenter" => 0xff8d,
+        "kpadd" | "numpadadd" => 0xffab,
+        "kpsubtract" | "numpadsubtract" => 0xffad,
+        "kpmultiply" | "numpadmultiply" => 0xffaa,
+        "kpdivide" | "numpaddivide" => 0xffaf,
         "up" => 0xff52,
         "down" => 0xff54,
         "left" => 0xff51,
@@ -407,5 +438,19 @@ mod tests {
         assert_eq!(keysym("space"), Some(0x20));
         assert_eq!(keysym("f2"), Some(0xffbf));
         assert_eq!(keysym("hello"), None);
+    }
+
+    #[test]
+    fn modifier_and_numpad_keysyms() {
+        assert_eq!(keysym("shift"), Some(0xffe1));
+        assert_eq!(keysym("control"), Some(0xffe3));
+        assert_eq!(keysym("ctrl"), Some(0xffe3));
+        assert_eq!(keysym("alt"), Some(0xffe9));
+        assert_eq!(keysym("altgr"), Some(0xffea));
+        assert_eq!(keysym("super"), Some(0xffeb));
+        assert_eq!(keysym("capslock"), Some(0xffe5));
+        assert_eq!(keysym("numpad0"), Some(0xffb0));
+        assert_eq!(keysym("numpadenter"), Some(0xff8d));
+        assert_eq!(keysym("insert"), Some(0xff63));
     }
 }
