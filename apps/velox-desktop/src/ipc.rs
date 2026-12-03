@@ -202,7 +202,8 @@ pub fn windows_preflight(id: &str) -> Result<String, String> {
     let warnings = reply["warnings"].as_array().cloned().unwrap_or_default();
     let mut parts = Vec::new();
     if reply["ready_for_test"] == true {
-        parts.push("Проверка пройдена для пробного запуска (не сертификация Windows 11)".to_owned());
+        parts
+            .push("Проверка пройдена для пробного запуска (не сертификация Windows 11)".to_owned());
     } else {
         parts.push("Не готово к запуску".to_owned());
     }
@@ -219,7 +220,7 @@ pub fn windows_preflight(id: &str) -> Result<String, String> {
     Ok(parts.join(" · "))
 }
 
- /// Удаляет запись конфигурации в демоне, не трогая диски.
+/// Удаляет запись конфигурации в демоне, не трогая диски.
 pub fn delete_configuration(id: &str) -> Result<(), String> {
     request_value(&json!({"command": "delete", "id": id}))?;
     Ok(())
