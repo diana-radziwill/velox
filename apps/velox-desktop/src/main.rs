@@ -147,7 +147,9 @@ impl Desktop {
                             this.selected = machines.first().map(|vm| vm.id.clone());
                         }
                         if this.pending_secure_boot.as_ref().is_some_and(|id| {
-                            !machines.iter().any(|vm| &vm.id == id && vm.state == "stopped")
+                            !machines
+                                .iter()
+                                .any(|vm| &vm.id == id && vm.state == "stopped")
                         }) {
                             this.pending_secure_boot = None;
                         }
@@ -580,9 +582,8 @@ impl Desktop {
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
                 this.active_operation = None;
-                this.preflight_report = Some(result.unwrap_or_else(|error| vec![
-                    format!("Ошибка проверки: {error}")
-                ]));
+                this.preflight_report =
+                    Some(result.unwrap_or_else(|error| vec![format!("Ошибка проверки: {error}")]));
                 cx.notify();
             });
         })
