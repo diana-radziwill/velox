@@ -113,6 +113,8 @@ struct SavedVm {
     media: Option<WindowsMedia>,
     /// Включённый пользователем TPM 2.0, по умолчанию выключен.
     tpm2_enabled: bool,
+    /// Подготовлены ключи Microsoft и профиль Secure Boot/SMM.
+    secure_boot_enabled: bool,
 }
 
 /// Читает абсолютные пути к файлам ВМ из запроса.
@@ -177,6 +179,7 @@ fn saved_json(saved: &SavedVm) -> Value {
         result["media"] = media_json(media);
     }
     result["tpm2_enabled"] = json!(saved.tpm2_enabled);
+    result["secure_boot_enabled"] = json!(saved.secure_boot_enabled);
     result
 }
 
@@ -209,6 +212,7 @@ impl Store {
                     None
                 };
                 let tpm2_enabled = entry["tpm2_enabled"].as_bool().unwrap_or(false);
+                let secure_boot_enabled = entry["secure_boot_enabled"].as_bool().unwrap_or(false);
                 if store
                     .machines
                     .insert(
@@ -217,6 +221,7 @@ impl Store {
                             config: vm,
                             media,
                             tpm2_enabled,
+                            secure_boot_enabled,
                         },
                     )
                     .is_some()
@@ -272,6 +277,7 @@ impl Store {
                             config: vm,
                             media: None,
                             tpm2_enabled: false,
+                            secure_boot_enabled: false,
                         },
                     );
                     if let Err(error) = self.persist() {
@@ -383,6 +389,82 @@ impl Store {
                 }
                 json!({"ok": true, "tpm2_enabled": enabled})
             }
+            Some("secure-boot-disable") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                if !self.machines.contains_key(id) {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                }
+                if self.supervisor.status(id).as_deref() != Ok("stopped") {
+                    return json!({"ok": false, "error": "выключи ВМ перед настройкой Secure Boot"});
+                }
+                let previous = self.machines[id].secure_boot_enabled;
+                if let Some(vm) = self.machines.get_mut(id) {
+                    vm.secure_boot_enabled = false;
+                }
+                if let Err(error) = self.persist() {
+                    if let Some(vm) = self.machines.get_mut(id) {
+                        vm.secure_boot_enabled = previous;
+                    }
+                    return json!({"ok": false, "error": error.to_string()});
+                }
+                // Созданную и ранее использованную NVRAM не удаляем.
+                json!({"ok": true, "secure_boot_enabled": false})
+            }
+            Some("secure-boot-prepare") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                let Some(vm) = self.machines.get(id) else {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                };
+                if vm.config.guest != GuestOs::Windows {
+                    return json!({"ok": false, "error": "Secure Boot доступен только Windows"});
+                }
+                if vm.secure_boot_enabled {
+                    return json!({"ok": false, "error": "Secure Boot уже настроен"});
+                }
+                if self.supervisor.status(id).as_deref() != Ok("stopped") {
+                    return json!({"ok": false, "error": "выключи ВМ перед настройкой Secure Boot"});
+                }
+                let Some(current_media) = self.machines[id].media.clone() else {
+                    return json!({"ok": false, "error": "сначала подключи носители Windows"});
+                };
+                if let Err(error) = validate_media_files(&current_media) {
+                    return json!({"ok": false, "error": error});
+                }
+                let (new_code, new_vars) = match prepare_secure_boot_nvram(
+                    &self.path,
+                    id,
+                    &current_media,
+                ) {
+                    Ok(paths) => paths,
+                    Err(error) => return json!({"ok": false, "error": error}),
+                };
+                // Файлы созданы, но ещё не используются до атомарной записи реестра.
+                let previous = self.machines[id].clone();
+                if let Some(vm) = self.machines.get_mut(id) {
+                    if let Some(media) = vm.media.as_mut() {
+                        media.ovmf_code = new_code.clone();
+                        media.ovmf_vars = new_vars.clone();
+                    }
+                    vm.secure_boot_enabled = true;
+                }
+                if let Err(error) = self.persist() {
+                    self.machines.insert(id.to_owned(), previous);
+                    // Удаляем только созданный нами и ещё не используемый varstore.
+                    let _ = fs::remove_file(&new_vars);
+                    return json!({"ok": false, "error": error.to_string()});
+                }
+                json!({
+                    "ok": true,
+                    "secure_boot_enabled": true,
+                    "ovmf_code": new_code.to_string_lossy(),
+                    "ovmf_vars": new_vars.to_string_lossy(),
+                    "previous_vars_preserved": true
+                })
+            }
             Some("windows-preflight") => {
                 let Some(id) = request["id"].as_str() else {
                     return json!({"ok": false, "error": "не указан ID"});
@@ -399,14 +481,14 @@ impl Store {
                     if let Err(error) = validate_media_files(media) {
                         errors.push(error);
                     }
-                    if !media.ovmf_code.to_string_lossy().contains("secboot") {
-                        warnings
-                            .push("Выбранная OVMF_CODE не заявляет поддержку Secure Boot".into());
+                    if vm.secure_boot_enabled {
+                        if !media.ovmf_code.to_string_lossy().contains("secboot") {
+                            errors.push("Secure Boot включён, но OVMF_CODE не secboot".into());
+                        }
+                        warnings.push("Secure Boot настроен с ключами Microsoft; проверка внутри Windows ещё требуется".into());
+                    } else {
+                        warnings.push("Secure Boot выключен; доверенные ключи для Windows не подготовлены".into());
                     }
-                    warnings.push(
-                        "Secure Boot не подтверждён: ключи PK/KEK/db в OVMF_VARS не проверены"
-                            .into(),
-                    );
                 } else {
                     errors.push("Не подключены ISO, QCOW2, OVMF_CODE и OVMF_VARS".into());
                 }
@@ -428,7 +510,8 @@ impl Store {
                     "errors": errors,
                     "warnings": warnings,
                     "tpm2_enabled": vm.tpm2_enabled,
-                    "secure_boot_verified": false
+                    "secure_boot_verified": false,
+                    "secure_boot_enabled": vm.secure_boot_enabled
                 })
             }
             Some("media-provision") => {
@@ -529,6 +612,12 @@ impl Store {
                 if let Err(error) = validate_media_files(&media) {
                     return json!({"ok": false, "error": error});
                 }
+                if self.machines[id].secure_boot_enabled {
+                    return json!({
+                        "ok": false,
+                        "error": "перед сменой носителей Secure Boot сначала отключи в настройках"
+                    });
+                }
                 // Предотвращаем совместное использование одного записываемого
                 // диска или NVRAM разными ВМ внутри реестра.
                 for (other_id, saved) in &self.machines {
@@ -613,6 +702,7 @@ impl Store {
                                         &saved.config,
                                         media,
                                         saved.tpm2_enabled,
+                                        saved.secure_boot_enabled,
                                         &state,
                                     )
                                 })
