@@ -132,6 +132,28 @@ fn parse_media(value: &Value) -> Result<WindowsMedia, String> {
     })
 }
 
+/// Проверяет выбранные файлы непосредственно перед назначением ВМ.
+///
+/// Это проверка наличия и типа, не попытка определить, загружается ли Windows.
+/// # Ошибки
+/// Возвращает название отсутствующего или недоступного файла.
+fn validate_media_files(media: &WindowsMedia) -> Result<(), String> {
+    for (name, path) in [
+        ("QCOW2", &media.disk),
+        ("ISO", &media.installer_iso),
+        ("OVMF_CODE", &media.ovmf_code),
+        ("OVMF_VARS", &media.ovmf_vars),
+    ] {
+        if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+            return Err(format!("{name}: файл не найден или недоступен: {}", path.display()));
+        }
+    }
+    if media.disk == media.ovmf_vars {
+        return Err("Диск и UEFI NVRAM должны быть отдельными файлами".into());
+    }
+    Ok(())
+}
+
 /// Сериализует пути носителей для сохранения вместе с ВМ.
 fn media_json(media: &WindowsMedia) -> Value {
     json!({
@@ -333,6 +355,9 @@ impl Store {
                 }
                 if self.machines[id].config.guest != GuestOs::Windows {
                     return json!({"ok": false, "error": "этот профиль поддерживает только Windows"});
+                }
+                if let Err(error) = validate_media_files(&media) {
+                    return json!({"ok": false, "error": error});
                 }
                 // Предотвращаем совместное использование одного записываемого
                 // диска или NVRAM разными ВМ внутри реестра.
@@ -671,33 +696,53 @@ mod tests {
     fn media_is_backward_compatible_and_persistent() {
         let path = test_path();
         let mut store = Store::open(path.clone()).unwrap();
-        assert_eq!(
-            store.handle(&json!({
-                "command": "create",
-                "machine": {
-                    "id": "test", "name": "Windows",
-                    "guest": "windows", "vcpus": 4, "memory_mib": 6144
-                }
-            }))["ok"],
-            true
-        );
+        let folder = test_path();
+        fs::create_dir(&folder).unwrap();
+        let disk = folder.join("disk.qcow2");
+        let iso = folder.join("install.iso");
+        let code = folder.join("code.fd");
+        let vars = folder.join("vars.fd");
+        for file in [&disk, &iso, &code, &vars] {
+            fs::write(file, b"example").unwrap();
+        }
+        let machine = json!({
+            "id": "test", "name": "Windows", "guest": "windows",
+            "vcpus": 4, "memory_mib": 6144
+        });
+        assert_eq!(store.handle(&json!({"command": "create", "machine": machine}))["ok"], true);
+        let media = json!({
+            "disk": disk, "installer_iso": iso, "ovmf_code": code, "ovmf_vars": vars
+        });
         let response = store.handle(&json!({
-            "command": "media-set",
-            "id": "test",
-            "media": {
-                "disk": "/tmp/test.qcow2",
-                "installer_iso": "/tmp/test.iso",
-                "ovmf_code": "/tmp/OVMF_CODE.fd",
-                "ovmf_vars": "/tmp/OVMF_VARS.fd"
-            }
+            "command": "media-set", "id": "test", "media": media
         }));
         assert_eq!(response["ok"], true);
         let reopened = Store::open(path.clone()).unwrap();
-        let stored = reopened.machines.get("test").unwrap();
-        assert_eq!(
-            stored.media.as_ref().unwrap().disk,
-            PathBuf::from("/tmp/test.qcow2")
-        );
+        assert_eq!(reopened.machines["test"].media.as_ref().unwrap().disk, disk);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn missing_media_does_not_replace_existing_media() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let machine = json!({
+            "id": "test", "name": "Windows", "guest": "windows",
+            "vcpus": 4, "memory_mib": 6144
+        });
+        store.handle(&json!({"command": "create", "machine": machine}));
+        let answer = store.handle(&json!({
+            "command": "media-set", "id": "test",
+            "media": {
+                "disk": "/tmp/velox-does-not-exist-disk",
+                "installer_iso": "/tmp/velox-does-not-exist-iso",
+                "ovmf_code": "/tmp/velox-does-not-exist-code",
+                "ovmf_vars": "/tmp/velox-does-not-exist-vars"
+            }
+        }));
+        assert_eq!(answer["ok"], false);
+        assert!(store.machines["test"].media.is_none());
         fs::remove_file(path).unwrap();
     }
 
