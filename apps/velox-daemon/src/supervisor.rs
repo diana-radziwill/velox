@@ -10,8 +10,8 @@ use std::path::Path;
 use std::time::Duration;
 use velox_domain::VmConfig;
 use velox_qemu::{
-    Accelerator, QemuProcess, TpmEmulator, WindowsMedia, WindowsSecurity, apply_windows_security,
-    build_windows_command, WindowsIdentity, apply_windows_identity,
+    Accelerator, QemuProcess, TpmEmulator, WindowsIdentity, WindowsMedia, WindowsSecurity,
+    apply_windows_identity, apply_windows_security, build_windows_command,
 };
 
 /// Тип запущенной сессии, чтобы тестовые команды не выключали Windows.
@@ -360,7 +360,14 @@ mod tests {
         let mut supervisor = Supervisor::default();
         assert!(
             supervisor
-                .start_windows(&config, &media, false, false, None, Path::new("/nonexistent"))
+                .start_windows(
+                    &config,
+                    &media,
+                    false,
+                    false,
+                    None,
+                    Path::new("/nonexistent")
+                )
                 .is_err()
         );
     }
