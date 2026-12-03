@@ -96,6 +96,9 @@ pub struct NativeViewer {
     transport: Viewer,
     focus: FocusHandle,
     image: Option<Arc<RenderImage>>,
+    /// GPUI хранит изображения в GPU-атласе, даже после удаления Arc.
+    /// Каждую заменённую текстуру нужно явно удалить через Window::drop_image.
+    images_to_drop: Vec<Arc<RenderImage>>,
     width: u16,
     height: u16,
     buttons: u8,
@@ -131,7 +134,9 @@ impl NativeViewer {
                                     if let Some(image) = render_image(frame) {
                                         viewer.width = width;
                                         viewer.height = height;
-                                        viewer.image = Some(image);
+                                        if let Some(previous) = viewer.image.replace(image) {
+                                            viewer.images_to_drop.push(previous);
+                                        }
                                         viewer.viewer_frames += 1;
                                         viewer.last_delivery_ms = delivery_ms;
                                         viewer.last_copy_ms = copy_ms;
@@ -171,10 +176,13 @@ impl NativeViewer {
                                 Some(ResizeStatus::Applied(w, h)) => format!(" · размер {w}×{h}: принят"),
                                 None => String::new(),
                             };
+                            let process_memory = process_rss_mib()
+                                .map(|mib| format!(" · RAM {mib} МиБ"))
+                                .unwrap_or_default();
                             viewer.status = format!(
-                                "{} × {} · RFB {:.0}/с · Viewer {:.0}/с · очередь {:.1} мс · копия {:.1} мс{}",
+                                "{} × {} · RFB {:.0}/с · Viewer {:.0}/с · очередь {:.1} мс · копия {:.1} мс{}{}",
                                 viewer.width, viewer.height, source_fps, viewer_fps,
-                                viewer.last_delivery_ms, viewer.last_copy_ms, resolution_status
+                                viewer.last_delivery_ms, viewer.last_copy_ms, process_memory, resolution_status
                             );
                             viewer.received_at_start = received;
                             viewer.viewer_frames = 0;
@@ -194,6 +202,7 @@ impl NativeViewer {
             transport,
             focus: cx.focus_handle(),
             image: None,
+            images_to_drop: Vec::new(),
             width: 0,
             height: 0,
             buttons: 0,
@@ -256,6 +265,23 @@ impl NativeViewer {
             self.transport.send(Input::Key { keysym, down });
         }
     }
+}
+
+/// Возвращает RSS (физическую память процесса) в МиБ для Linux.
+///
+/// Важно: VIRT из htop нельзя интерпретировать как реально занятую RAM.
+/// Диагностика необязательная: при отсутствии /proc статус просто скрывается.
+fn process_rss_mib() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    parse_vm_rss_kib(&status).map(|kib| kib / 1024)
+}
+
+/// Парсит VmRSS из Linux procfs без зависимости от языка интерфейса.
+fn parse_vm_rss_kib(status: &str) -> Option<u64> {
+    status.lines().find_map(|line| {
+        let value = line.strip_prefix("VmRSS:")?;
+        value.split_whitespace().next()?.parse().ok()
+    })
 }
 
 /// Оборачивает готовые BGRA8-байты в GPUI RenderImage без PNG.
@@ -344,6 +370,14 @@ fn keysym(name: &str) -> Option<u32> {
 
 impl Render for NativeViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Arc::drop недостаточно: в GPUI 0.2.2 GPU-атлас удерживает
+        // текстуру по уникальному RenderImage ID. Без drop_image каждый
+        // кадр создаёт новый ресурс, что вызывает многогигабайтный рост RAM.
+        for stale in self.images_to_drop.drain(..) {
+            if let Err(error) = window.drop_image(stale) {
+                eprintln!("Velox Viewer: не удалось освободить GPU-кадр: {error}");
+            }
+        }
         let bounds = window.bounds();
         let viewport =
             Viewport::from_window(f32::from(bounds.size.width), f32::from(bounds.size.height));
@@ -463,6 +497,38 @@ mod tests {
         let viewer_per_second = f64::from(20_u32) / 2.0;
         assert_eq!(received_per_second, 14.0);
         assert_eq!(viewer_per_second, 10.0);
+    }
+
+    #[test]
+    fn parses_linux_rss_not_virtual_memory_size() {
+        let status = "Name:\tvelox-desktop\nVmSize:\t98765432 kB\nVmRSS:\t1048576 kB\n";
+        assert_eq!(parse_vm_rss_kib(status), Some(1_048_576));
+        assert_eq!(parse_vm_rss_kib("VmSize: 1024 kB\n"), None);
+    }
+
+    #[test]
+    fn replaced_image_must_be_enqueued_for_gpu_release() {
+        let old = render_image(Frame {
+            width: 1,
+            height: 1,
+            bgra: vec![0, 0, 0, 255],
+            published_at: Instant::now(),
+            copy_duration: Duration::ZERO,
+        }).unwrap();
+        let new = render_image(Frame {
+            width: 1,
+            height: 1,
+            bgra: vec![255, 0, 0, 255],
+            published_at: Instant::now(),
+            copy_duration: Duration::ZERO,
+        }).unwrap();
+        let mut current = Some(old.clone());
+        let mut pending = Vec::new();
+        if let Some(replaced) = current.replace(new) {
+            pending.push(replaced);
+        }
+        assert_eq!(pending.len(), 1);
+        assert!(Arc::ptr_eq(&pending[0], &old));
     }
 
     #[test]
