@@ -38,7 +38,10 @@ pub fn allows(command: &str, state: &str) -> bool {
         "vm-resume" => matches!(state, "paused" | "prelaunch"),
         "vm-shutdown" => state == "running",
         "vm-force-stop" => matches!(state, "running" | "paused" | "prelaunch"),
-        "vm-viewer" => matches!(state, "running" | "paused" | "prelaunch"),
+        // Viewer только читает экран и передаёт ввод, не изменяя состояние
+        // жизненного цикла. При временной потере QMP разрешаем попробовать
+        // подключиться напрямую к RFB/SPICE; демон проверит живость QEMU.
+        "vm-viewer" => matches!(state, "running" | "paused" | "prelaunch" | "unavailable"),
         _ => false,
     }
 }
@@ -79,6 +82,14 @@ mod tests {
             for command in ["vm-start", "vm-pause", "vm-shutdown"] {
                 assert!(!allows(command, state), "{command} / {state}");
             }
+        }
+    }
+
+    #[test]
+    fn qmp_timeout_allows_viewer_but_not_lifecycle_commands() {
+        assert!(allows("vm-viewer", "unavailable"));
+        for command in ["vm-start", "vm-pause", "vm-resume", "vm-shutdown", "vm-force-stop"] {
+            assert!(!allows(command, "unavailable"));
         }
     }
 
