@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use velox_config::validate;
 use velox_domain::{GuestOs, VmConfig, VmId};
-use velox_qemu::{WindowsMedia, create_qcow2, initialize_uefi_vars};
+use velox_qemu::{WindowsIdentity, WindowsMedia, create_qcow2, initialize_uefi_vars};
 
 const MAX_REQUEST: u64 = 65_536;
 
@@ -117,6 +117,54 @@ struct SavedVm {
     secure_boot_enabled: bool,
     /// Прошивка противоположного режима для безопасного переключения назад.
     alternate_firmware_media: Option<WindowsMedia>,
+    /// Назначена ли постоянная аппаратная идентичность (старые ВМ = None).
+    hardware_identity: Option<WindowsIdentity>,
+}
+
+/// Создаёт случайные UUIDv4, SMBIOS serial и локально управляемый MAC.
+///
+/// Источник /dev/urandom предоставляет системную криптографическую случайность,
+/// не связанную с именем, временем или иными публичными данными.
+/// # Ошибки
+/// Возвращает ошибку, если ОС не может предоставить случайные байты.
+fn new_hardware_identity() -> Result<WindowsIdentity, String> {
+    let mut random = [0u8; 24];
+    let mut source = fs::File::open("/dev/urandom")
+        .map_err(|error| format!("нет источника случайности: {error}"))?;
+    source.read_exact(&mut random)
+        .map_err(|error| format!("не удалось получить аппаратные ID: {error}"))?;
+    random[6] = (random[6] & 0x0f) | 0x40; // UUIDv4
+    random[8] = (random[8] & 0x3f) | 0x80; // UUID variant RFC 4122
+    let hex = random[..16].iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let uuid = format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32]
+    );
+    let serial = format!("VELOX-{}", random[16..24].iter()
+        .map(|b| format!("{b:02X}")).collect::<String>());
+    let mac = format!("02:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        random[16], random[17], random[18], random[19], random[20]);
+    let identity = WindowsIdentity { uuid, serial, mac };
+    if !identity.valid() {
+        return Err("сгенерированы некорректные аппаратные идентификаторы".into());
+    }
+    Ok(identity)
+}
+
+/// Восстанавливает ID из постоянного реестра, не заменяя их на новые.
+fn parse_hardware_identity(value: &Value) -> Result<Option<WindowsIdentity>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let identity = WindowsIdentity {
+        uuid: value["uuid"].as_str().ok_or("hardware_identity.uuid обязателен")?.to_owned(),
+        serial: value["serial"].as_str().ok_or("hardware_identity.serial обязателен")?.to_owned(),
+        mac: value["mac"].as_str().ok_or("hardware_identity.mac обязателен")?.to_owned(),
+    };
+    if !identity.valid() {
+        return Err("некорректная аппаратная идентичность в реестре".into());
+    }
+    Ok(Some(identity))
 }
 
 /// Читает абсолютные пути к файлам ВМ из запроса.
@@ -311,6 +359,11 @@ fn saved_json(saved: &SavedVm) -> Value {
     }
     result["tpm2_enabled"] = json!(saved.tpm2_enabled);
     result["secure_boot_enabled"] = json!(saved.secure_boot_enabled);
+    if let Some(identity) = &saved.hardware_identity {
+        result["hardware_identity"] = json!({
+            "uuid": identity.uuid, "serial": identity.serial, "mac": identity.mac
+        });
+    }
     if let Some(alternate) = &saved.alternate_firmware_media {
         result["alternate_firmware_media"] = media_json(alternate);
     }
@@ -347,6 +400,7 @@ impl Store {
                 };
                 let tpm2_enabled = entry["tpm2_enabled"].as_bool().unwrap_or(false);
                 let secure_boot_enabled = entry["secure_boot_enabled"].as_bool().unwrap_or(false);
+                let hardware_identity = parse_hardware_identity(&entry["hardware_identity"])?;
                 let alternate_firmware_media = entry
                     .get("alternate_firmware_media")
                     .map(parse_media)
@@ -361,6 +415,7 @@ impl Store {
                             tpm2_enabled,
                             secure_boot_enabled,
                             alternate_firmware_media,
+                            hardware_identity,
                         },
                     )
                     .is_some()
@@ -410,6 +465,10 @@ impl Store {
                     if self.machines.contains_key(&id) {
                         return json!({"ok": false, "error": "VM с таким ID уже существует"});
                     }
+                    let identity = match new_hardware_identity() {
+                        Ok(identity) => identity,
+                        Err(error) => return json!({"ok": false, "error": error}),
+                    };
                     self.machines.insert(
                         id.clone(),
                         SavedVm {
@@ -418,6 +477,7 @@ impl Store {
                             tpm2_enabled: false,
                             secure_boot_enabled: false,
                             alternate_firmware_media: None,
+                            hardware_identity: Some(identity),
                         },
                     );
                     if let Err(error) = self.persist() {
@@ -428,6 +488,55 @@ impl Store {
                 }
                 Err(error) => json!({"ok": false, "error": error}),
             },
+            Some("hardware-audit") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                let Some(vm) = self.machines.get(id) else {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                };
+                match &vm.hardware_identity {
+                    Some(identity) => json!({
+                        "ok": true, "mode": "persistent",
+                        "uuid": identity.uuid, "serial": identity.serial, "mac": identity.mac,
+                        "note": "Назначены в Velox; фактическое оборудование запущенной ВМ может отличаться до её перезапуска"
+                    }),
+                    None => json!({
+                        "ok": true, "mode": "legacy-defaults",
+                        "note": "Для старой ВМ Velox не задавал -uuid, SMBIOS serial и MAC. QEMU выбирал значения по умолчанию. Они не доказывают Autopilot-регистрацию."
+                    })
+                }
+            }
+            Some("hardware-enroll") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                let Some(vm) = self.machines.get(id) else {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                };
+                if vm.hardware_identity.is_some() {
+                    return json!({"ok": false, "error": "аппаратные ID уже назначены; смена запрещена"});
+                }
+                if self.supervisor.status(id).as_deref() != Ok("stopped") {
+                    return json!({"ok": false, "error": "сначала штатно выключи ВМ"});
+                }
+                let identity = match new_hardware_identity() {
+                    Ok(value) => value,
+                    Err(error) => return json!({"ok": false, "error": error}),
+                };
+                if let Some(saved) = self.machines.get_mut(id) {
+                    saved.hardware_identity = Some(identity.clone());
+                }
+                if let Err(error) = self.persist() {
+                    if let Some(saved) = self.machines.get_mut(id) {
+                        saved.hardware_identity = None;
+                    }
+                    return json!({"ok": false, "error": error.to_string()});
+                }
+                json!({"ok": true, "hardware_identity": {
+                    "uuid": identity.uuid, "serial": identity.serial, "mac": identity.mac
+                }})
+            }
             Some("update") => {
                 let Some(id) = request["id"].as_str() else {
                     return json!({"ok": false, "error": "не указан ID"});
@@ -884,6 +993,7 @@ impl Store {
                                         media,
                                         saved.tpm2_enabled,
                                         saved.secure_boot_enabled,
+                                        saved.hardware_identity.as_ref(),
                                         &state,
                                     )
                                 })
@@ -1133,6 +1243,43 @@ mod tests {
         let result = store.handle(&json!({"command": "secure-boot-disable", "id": "test"}));
         assert_eq!(result["ok"], true);
         assert!(!Store::open(path.clone()).unwrap().machines["test"].secure_boot_enabled);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn new_machine_has_stable_hardware_ids_after_reopen() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let machine = json!({
+            "id": "test", "name": "Windows", "guest": "windows",
+            "vcpus": 4, "memory_mib": 8192
+        });
+        assert_eq!(store.handle(&json!({"command": "create", "machine": machine}))["ok"], true);
+        let identity = store.machines["test"].hardware_identity.clone().unwrap();
+        assert!(identity.valid());
+        let reopened = Store::open(path.clone()).unwrap();
+        assert_eq!(reopened.machines["test"].hardware_identity.as_ref(), Some(&identity));
+        let audit = reopened.machines["test"].hardware_identity.as_ref().unwrap();
+        assert!(audit.mac.starts_with("02:"));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn legacy_identity_is_opt_in_only_and_never_changes_while_running() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let machine = json!({
+            "id": "test", "name": "Windows", "guest": "windows",
+            "vcpus": 4, "memory_mib": 8192
+        });
+        store.handle(&json!({"command": "create", "machine": machine}));
+        store.machines.get_mut("test").unwrap().hardware_identity = None;
+        store.persist().unwrap();
+        assert_eq!(store.handle(&json!({"command": "hardware-audit", "id": "test"}))["mode"], "legacy-defaults");
+        let applied = store.handle(&json!({"command": "hardware-enroll", "id": "test"}));
+        assert_eq!(applied["ok"], true);
+        assert!(Store::open(path.clone()).unwrap().machines["test"].hardware_identity.is_some());
+        assert_eq!(store.handle(&json!({"command": "hardware-enroll", "id": "test"}))["ok"], false);
         fs::remove_file(path).unwrap();
     }
 
