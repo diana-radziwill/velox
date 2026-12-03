@@ -131,19 +131,34 @@ fn new_hardware_identity() -> Result<WindowsIdentity, String> {
     let mut random = [0u8; 24];
     let mut source = fs::File::open("/dev/urandom")
         .map_err(|error| format!("нет источника случайности: {error}"))?;
-    source.read_exact(&mut random)
+    source
+        .read_exact(&mut random)
         .map_err(|error| format!("не удалось получить аппаратные ID: {error}"))?;
     random[6] = (random[6] & 0x0f) | 0x40; // UUIDv4
     random[8] = (random[8] & 0x3f) | 0x80; // UUID variant RFC 4122
-    let hex = random[..16].iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let hex = random[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     let uuid = format!(
         "{}-{}-{}-{}-{}",
-        &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32]
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
     );
-    let serial = format!("VELOX-{}", random[16..24].iter()
-        .map(|b| format!("{b:02X}")).collect::<String>());
-    let mac = format!("02:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-        random[16], random[17], random[18], random[19], random[20]);
+    let serial = format!(
+        "VELOX-{}",
+        random[16..24]
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<String>()
+    );
+    let mac = format!(
+        "02:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        random[16], random[17], random[18], random[19], random[20]
+    );
     let identity = WindowsIdentity { uuid, serial, mac };
     if !identity.valid() {
         return Err("сгенерированы некорректные аппаратные идентификаторы".into());
@@ -157,9 +172,18 @@ fn parse_hardware_identity(value: &Value) -> Result<Option<WindowsIdentity>, Str
         return Ok(None);
     }
     let identity = WindowsIdentity {
-        uuid: value["uuid"].as_str().ok_or("hardware_identity.uuid обязателен")?.to_owned(),
-        serial: value["serial"].as_str().ok_or("hardware_identity.serial обязателен")?.to_owned(),
-        mac: value["mac"].as_str().ok_or("hardware_identity.mac обязателен")?.to_owned(),
+        uuid: value["uuid"]
+            .as_str()
+            .ok_or("hardware_identity.uuid обязателен")?
+            .to_owned(),
+        serial: value["serial"]
+            .as_str()
+            .ok_or("hardware_identity.serial обязателен")?
+            .to_owned(),
+        mac: value["mac"]
+            .as_str()
+            .ok_or("hardware_identity.mac обязателен")?
+            .to_owned(),
     };
     if !identity.valid() {
         return Err("некорректная аппаратная идентичность в реестре".into());
@@ -504,7 +528,7 @@ impl Store {
                     None => json!({
                         "ok": true, "mode": "legacy-defaults",
                         "note": "Для старой ВМ Velox не задавал -uuid, SMBIOS serial и MAC. QEMU выбирал значения по умолчанию. Они не доказывают Autopilot-регистрацию."
-                    })
+                    }),
                 }
             }
             Some("hardware-enroll") => {
@@ -1254,12 +1278,21 @@ mod tests {
             "id": "test", "name": "Windows", "guest": "windows",
             "vcpus": 4, "memory_mib": 8192
         });
-        assert_eq!(store.handle(&json!({"command": "create", "machine": machine}))["ok"], true);
+        assert_eq!(
+            store.handle(&json!({"command": "create", "machine": machine}))["ok"],
+            true
+        );
         let identity = store.machines["test"].hardware_identity.clone().unwrap();
         assert!(identity.valid());
         let reopened = Store::open(path.clone()).unwrap();
-        assert_eq!(reopened.machines["test"].hardware_identity.as_ref(), Some(&identity));
-        let audit = reopened.machines["test"].hardware_identity.as_ref().unwrap();
+        assert_eq!(
+            reopened.machines["test"].hardware_identity.as_ref(),
+            Some(&identity)
+        );
+        let audit = reopened.machines["test"]
+            .hardware_identity
+            .as_ref()
+            .unwrap();
         assert!(audit.mac.starts_with("02:"));
         fs::remove_file(path).unwrap();
     }
@@ -1275,11 +1308,21 @@ mod tests {
         store.handle(&json!({"command": "create", "machine": machine}));
         store.machines.get_mut("test").unwrap().hardware_identity = None;
         store.persist().unwrap();
-        assert_eq!(store.handle(&json!({"command": "hardware-audit", "id": "test"}))["mode"], "legacy-defaults");
+        assert_eq!(
+            store.handle(&json!({"command": "hardware-audit", "id": "test"}))["mode"],
+            "legacy-defaults"
+        );
         let applied = store.handle(&json!({"command": "hardware-enroll", "id": "test"}));
         assert_eq!(applied["ok"], true);
-        assert!(Store::open(path.clone()).unwrap().machines["test"].hardware_identity.is_some());
-        assert_eq!(store.handle(&json!({"command": "hardware-enroll", "id": "test"}))["ok"], false);
+        assert!(
+            Store::open(path.clone()).unwrap().machines["test"]
+                .hardware_identity
+                .is_some()
+        );
+        assert_eq!(
+            store.handle(&json!({"command": "hardware-enroll", "id": "test"}))["ok"],
+            false
+        );
         fs::remove_file(path).unwrap();
     }
 
