@@ -746,6 +746,46 @@ mod tests {
     }
 
     #[test]
+    fn tpm_opt_in_persists_and_defaults_to_disabled() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let machine = json!({
+            "id": "test", "name": "Windows", "guest": "windows",
+            "vcpus": 4, "memory_mib": 8192
+        });
+        assert_eq!(store.handle(&json!({"command": "create", "machine": machine}))["ok"], true);
+        assert!(!store.machines["test"].tpm2_enabled);
+        let set = store.handle(&json!({
+            "command": "security-set", "id": "test", "tpm2_enabled": true
+        }));
+        assert_eq!(set["ok"], true);
+        assert!(Store::open(path.clone()).unwrap().machines["test"].tpm2_enabled);
+        let unset = store.handle(&json!({
+            "command": "security-set", "id": "test", "tpm2_enabled": false
+        }));
+        assert_eq!(unset["ok"], true);
+        assert!(!Store::open(path.clone()).unwrap().machines["test"].tpm2_enabled);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn preflight_reports_missing_media_without_modifying_configuration() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let machine = json!({
+            "id": "test", "name": "Windows", "guest": "windows",
+            "vcpus": 4, "memory_mib": 8192
+        });
+        store.handle(&json!({"command": "create", "machine": machine}));
+        let result = store.handle(&json!({"command": "windows-preflight", "id": "test"}));
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["ready_for_test"], false);
+        assert_eq!(result["secure_boot_verified"], false);
+        assert!(store.machines["test"].media.is_none());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn provisioning_rejects_directory_traversal_in_id() {
         let path = test_path();
         let mut store = Store::open(path.clone()).unwrap();
