@@ -5,8 +5,8 @@
 
 use crate::rfb::{Event, Frame, Input, Viewer};
 use gpui::{
-    App, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Render, RenderImage, Timer, Window,
+    App, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Render, RenderImage, Timer, Window,
     WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, size,
 };
 use image::{Frame as ImageFrame, RgbaImage};
@@ -160,11 +160,7 @@ impl NativeViewer {
 /// GPUI 0.2.2 принимает кадры в BGRA, хотя image::RgbaImage является
 /// контейнером с четырьмя байтами на пиксель.
 fn render_image(frame: Frame) -> Option<Arc<RenderImage>> {
-    let buffer = RgbaImage::from_raw(
-        u32::from(frame.width),
-        u32::from(frame.height),
-        frame.bgra,
-    )?;
+    let buffer = RgbaImage::from_raw(u32::from(frame.width), u32::from(frame.height), frame.bgra)?;
     Some(Arc::new(RenderImage::new(ImageFrame::new(buffer))))
 }
 
@@ -327,12 +323,14 @@ mod tests {
 
     #[test]
     fn rejects_invalid_raw_frame_size() {
-        assert!(render_image(Frame {
-            width: 2,
-            height: 2,
-            bgra: vec![0; 3],
-        })
-        .is_none());
+        assert!(
+            render_image(Frame {
+                width: 2,
+                height: 2,
+                bgra: vec![0; 3],
+            })
+            .is_none()
+        );
     }
 
     #[test]
