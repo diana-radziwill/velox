@@ -7,6 +7,7 @@ compile_error!("Velox QEMU backend поддерживает только Linux-�
 
 mod disk;
 mod host;
+mod identity;
 mod process;
 mod qmp;
 mod security;
@@ -14,6 +15,7 @@ mod windows;
 
 pub use disk::{DiskError, create_qcow2};
 pub use host::{HostCheck, HostReport, probe_host};
+pub use identity::{WindowsIdentity, apply_windows_identity};
 pub use process::{ProcessError, QemuProcess};
 pub use qmp::{QmpClient, QmpError};
 pub use security::{TpmEmulator, WindowsSecurity, apply_windows_security};
