@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 /// Максимальная площадь гостевого экрана (предотвращение OOM).
 const MAX_PIXELS: usize = 2560 * 1600;
 const MAX_NAME: usize = 4096;
+const MAX_SCREENS: usize = 16;
 
 /// RFB SetPixelFormat для BGRX little-endian. Красный бит 16, зелёный 8, синий 0.
 const BGRX_PIXEL_FORMAT: [u8; 20] = [
@@ -60,6 +61,16 @@ pub enum Input {
         keysym: u32,
         down: bool,
     },
+    /// RFB ExtendedDesktopSize: запрос гостю, не гарантия изменения режима.
+    Resize { width: u16, height: u16 },
+}
+
+/// Статус последнего запроса разрешения: не равнозначен изменению режима Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeStatus {
+    Requested(u16, u16),
+    Rejected(u16, u16),
+    Applied(u16, u16),
 }
 
 /// Подключение с управляемым жизненным циклом.
@@ -69,6 +80,7 @@ pub struct Viewer {
     events: Arc<Mutex<Option<Event>>>,
     /// Число RFB обновлений с изменившимися прямоугольниками.
     received_frames: Arc<AtomicU64>,
+    resize_status: Arc<Mutex<Option<ResizeStatus>>>,
     input: Sender<Input>,
     /// Только актуальное движение мыши, без накопления старых позиций.
     pointer: Arc<Mutex<Option<Input>>>,
@@ -100,6 +112,8 @@ impl Viewer {
         let producer = Arc::clone(&events);
         let received_frames = Arc::new(AtomicU64::new(0));
         let received_counter = Arc::clone(&received_frames);
+        let resize_status = Arc::new(Mutex::new(None));
+        let reader_resize_status = Arc::clone(&resize_status);
         let input_writer = Arc::clone(&writer);
         let input_pointer = Arc::clone(&pointer);
         thread::spawn(move || {
@@ -107,7 +121,10 @@ impl Viewer {
         });
         thread::spawn(move || {
             if let Err(error) =
-                read_frames_with_size(socket, &writer, &producer, &received_counter, width, height)
+                read_frames_with_size(
+                    socket, &writer, &producer, &received_counter,
+                    &reader_resize_status, width, height
+                )
             {
                 publish(&producer, Event::Disconnected(error.to_string()));
             }
@@ -115,6 +132,7 @@ impl Viewer {
         Ok(Self {
             events,
             received_frames,
+            resize_status,
             input: input_tx,
             pointer,
             shutdown,
@@ -131,6 +149,25 @@ impl Viewer {
         self.received_frames.load(Ordering::Relaxed)
     }
 
+    /// Возвращает текущее состояние согласования размера гостевого экрана.
+    pub fn resize_status(&self) -> Option<ResizeStatus> {
+        *self.resize_status.lock().ok()?
+    }
+
+    /// Запрашивает размер у RFB-сервера; только гость вправе применить режим.
+    pub fn request_resize(&self, width: u16, height: u16) -> bool {
+        if check_dimensions(width, height).is_err() {
+            return false;
+        }
+        if self.input.send(Input::Resize { width, height }).is_err() {
+            return false;
+        }
+        if let Ok(mut status) = self.resize_status.lock() {
+            *status = Some(ResizeStatus::Requested(width, height));
+        }
+        true
+    }
+
     /// Направляет событие ввода в фоновый поток отправки.
     pub fn send(&self, input: Input) {
         match input {
@@ -139,7 +176,7 @@ impl Viewer {
                     *latest = Some(input);
                 }
             }
-            Input::Button { .. } | Input::Key { .. } => {
+            Input::Button { .. } | Input::Key { .. } | Input::Resize { .. } => {
                 let _ = self.input.send(input);
             }
         }
@@ -219,8 +256,13 @@ fn handshake(stream: &mut UnixStream) -> io::Result<(u16, u16)> {
 
     // QEMU выдаёт BGRX little-endian; предыдущий big-endian=1 искажал цвета.
     stream.write_all(&BGRX_PIXEL_FORMAT)?;
-    // Raw 0 и DesktopSize -223.
-    stream.write_all(&[2, 0, 0, 2, 0, 0, 0, 0, 255, 255, 255, 33])?;
+    // Raw (0), DesktopSize (-223) и ExtendedDesktopSize (-308).
+    stream.write_all(&[
+        2, 0, 0, 3,
+        0, 0, 0, 0,
+        255, 255, 255, 33,
+        255, 255, 254, 204,
+    ])?;
     request_frame(stream, width, height, false)?;
     Ok((width, height))
 }
@@ -250,6 +292,7 @@ fn read_frames_with_size(
     writer: &Mutex<UnixStream>,
     events: &Mutex<Option<Event>>,
     received_frames: &AtomicU64,
+    resize_status: &Mutex<Option<ResizeStatus>>,
     mut width: u16,
     mut height: u16,
 ) -> io::Result<()> {
@@ -274,10 +317,38 @@ fn read_frames_with_size(
                     let encoding = read_u32(&mut stream)? as i32;
                     if encoding == -223 {
                         check_dimensions(rw, rh)?;
-                        width = rw;
-                        height = rh;
-                        bgra = vec![0; usize::from(width) * usize::from(height) * 4];
-                        changed = true;
+                        if (width, height) != (rw, rh) {
+                            width = rw;
+                            height = rh;
+                            bgra = vec![0; usize::from(width) * usize::from(height) * 4];
+                            changed = true;
+                        }
+                        update_resize_status(resize_status, width, height, false);
+                        continue;
+                    }
+                    if encoding == -308 {
+                        // ExtendedDesktopSize: после rectangle следует 4-байтовый
+                        // заголовок и 16 байт на каждый экран.
+                        let mut info = [0u8; 4];
+                        stream.read_exact(&mut info)?;
+                        let screens = usize::from(info[0]);
+                        if screens == 0 || screens > MAX_SCREENS {
+                            return Err(protocol_error("недопустимое количество экранов RFB"));
+                        }
+                        let mut descriptions = vec![0u8; screens * 16];
+                        stream.read_exact(&mut descriptions)?;
+                        if x == 0 && y == 0 {
+                            check_dimensions(rw, rh)?;
+                            if (width, height) != (rw, rh) {
+                                width = rw;
+                                height = rh;
+                                bgra = vec![0; usize::from(width) * usize::from(height) * 4];
+                                changed = true;
+                            }
+                            update_resize_status(resize_status, width, height, false);
+                        } else if x == 1 && y != 0 {
+                            update_resize_status(resize_status, width, height, true);
+                        }
                         continue;
                     }
                     if encoding != 0 {
@@ -343,6 +414,24 @@ fn read_frames_with_size(
     }
 }
 
+/// Отмечает подтверждённое изменение размера или отказ сервера.
+fn update_resize_status(
+    slot: &Mutex<Option<ResizeStatus>>,
+    width: u16,
+    height: u16,
+    rejected: bool,
+) {
+    if let Ok(mut status) = slot.lock() {
+        if let Some(ResizeStatus::Requested(request_width, request_height)) = *status {
+            if rejected {
+                *status = Some(ResizeStatus::Rejected(request_width, request_height));
+            } else if (width, height) == (request_width, request_height) {
+                *status = Some(ResizeStatus::Applied(width, height));
+            }
+        }
+    }
+}
+
 /// Сериализует события ввода в одном потоке; движение мыши не копится в очереди.
 fn write_input(
     stream: Arc<Mutex<UnixStream>>,
@@ -403,6 +492,18 @@ fn encode_input(input: Input) -> Vec<u8> {
             packet.extend(keysym.to_be_bytes());
             packet
         }
+        Input::Resize { width, height } => {
+            // Client SetDesktopSize (251), один монитор id 0, origin 0,0.
+            let mut packet = vec![251, 0];
+            packet.extend(width.to_be_bytes());
+            packet.extend(height.to_be_bytes());
+            packet.extend([1, 0]); // screens=1, padding
+            packet.extend([0; 8]); // screen id, x/y
+            packet.extend(width.to_be_bytes());
+            packet.extend(height.to_be_bytes());
+            packet.extend([0; 4]); // flags
+            packet
+        }
     }
 }
 
@@ -458,6 +559,27 @@ mod tests {
             }),
             [4, 1, 0, 0, 0, 0, 0xff, 0x0d]
         );
+    }
+
+    #[test]
+    fn builds_extended_desktop_resize_request() {
+        assert_eq!(
+            encode_input(Input::Resize { width: 1280, height: 800 }),
+            [251, 0, 5, 0, 3, 32, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+             5, 0, 3, 32, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn tracks_resize_confirmation_and_rejection() {
+        let slot = Mutex::new(Some(ResizeStatus::Requested(1200, 800)));
+        update_resize_status(&slot, 1280, 800, false);
+        assert_eq!(*slot.lock().unwrap(), Some(ResizeStatus::Requested(1200, 800)));
+        update_resize_status(&slot, 1200, 800, false);
+        assert_eq!(*slot.lock().unwrap(), Some(ResizeStatus::Applied(1200, 800)));
+        *slot.lock().unwrap() = Some(ResizeStatus::Requested(1600, 900));
+        update_resize_status(&slot, 1280, 800, true);
+        assert_eq!(*slot.lock().unwrap(), Some(ResizeStatus::Rejected(1600, 900)));
     }
 
     #[test]
