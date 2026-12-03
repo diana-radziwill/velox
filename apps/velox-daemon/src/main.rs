@@ -605,7 +605,7 @@ impl Store {
                             let state = self
                                 .path
                                 .parent()
-                                .ok_or("нет каталога состояния Velox")
+                                .ok_or_else(|| "нет каталога состояния Velox".to_owned())
                                 .map(|path| path.to_path_buf());
                             state
                                 .and_then(|state| {
