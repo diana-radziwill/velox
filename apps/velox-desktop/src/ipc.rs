@@ -57,8 +57,16 @@ pub fn request(command: &str, id: Option<&str>) -> Result<Value, String> {
     let socket = daemon_socket()?;
     let mut stream = UnixStream::connect(&socket)
         .map_err(|error| format!("Не удалось подключиться к демону: {error}"))?;
+    // Демон обслуживает IPC последовательно. Пока QMP занят запросами
+    // статуса при загрузке Windows, Viewer может ждать своей очереди.
+    // Дадим только безопасным запросам видеосокета больше времени.
+    let read_timeout = if matches!(command, "vm-native-viewer" | "vm-viewer") {
+        Duration::from_secs(8)
+    } else {
+        Duration::from_secs(2)
+    };
     stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_read_timeout(Some(read_timeout))
         .map_err(|error| error.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(2)))
