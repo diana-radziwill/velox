@@ -61,6 +61,13 @@ pub enum Input {
         keysym: u32,
         down: bool,
     },
+    /// QEMU ExtendedKeyEvent: физический XT make scancode.
+    /// Используется только после подтверждения pseudo-encoding -258.
+    ScanKey {
+        keysym: u32,
+        scancode: u32,
+        down: bool,
+    },
     /// RFB ExtendedDesktopSize: запрос гостю, не гарантия изменения режима.
     Resize {
         width: u16,
@@ -84,6 +91,8 @@ pub struct Viewer {
     /// Число RFB обновлений с изменившимися прямоугольниками.
     received_frames: Arc<AtomicU64>,
     resize_status: Arc<Mutex<Option<ResizeStatus>>>,
+    /// Сервер подтвердил поддержку QEMU extended keyboard -258.
+    extended_keyboard: Arc<std::sync::atomic::AtomicBool>,
     input: Sender<Input>,
     /// Только актуальное движение мыши, без накопления старых позиций.
     pointer: Arc<Mutex<Option<Input>>>,
@@ -117,6 +126,8 @@ impl Viewer {
         let received_counter = Arc::clone(&received_frames);
         let resize_status = Arc::new(Mutex::new(None));
         let reader_resize_status = Arc::clone(&resize_status);
+        let extended_keyboard = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader_extended_keyboard = Arc::clone(&extended_keyboard);
         let input_writer = Arc::clone(&writer);
         let input_pointer = Arc::clone(&pointer);
         thread::spawn(move || {
@@ -129,6 +140,7 @@ impl Viewer {
                 &producer,
                 &received_counter,
                 &reader_resize_status,
+                &reader_extended_keyboard,
                 width,
                 height,
             ) {
@@ -139,6 +151,7 @@ impl Viewer {
             events,
             received_frames,
             resize_status,
+            extended_keyboard,
             input: input_tx,
             pointer,
             shutdown,
@@ -174,6 +187,17 @@ impl Viewer {
         true
     }
 
+    /// Отправляет физическое скан-кодовое нажатие, когда QEMU подтвердил
+    /// поддержку расширения. В остальных случаях остаётся стандартный RFB.
+    pub fn send_key(&self, keysym: u32, scancode: Option<u32>, down: bool) {
+        use std::sync::atomic::Ordering;
+        let input = match (self.extended_keyboard.load(Ordering::Acquire), scancode) {
+            (true, Some(scancode)) => Input::ScanKey { keysym, scancode, down },
+            _ => Input::Key { keysym, down },
+        };
+        self.send(input);
+    }
+
     /// Направляет событие ввода в фоновый поток отправки.
     pub fn send(&self, input: Input) {
         match input {
@@ -182,7 +206,7 @@ impl Viewer {
                     *latest = Some(input);
                 }
             }
-            Input::Button { .. } | Input::Key { .. } | Input::Resize { .. } => {
+            Input::Button { .. } | Input::Key { .. } | Input::ScanKey { .. } | Input::Resize { .. } => {
                 let _ = self.input.send(input);
             }
         }
@@ -262,9 +286,14 @@ fn handshake(stream: &mut UnixStream) -> io::Result<(u16, u16)> {
 
     // QEMU выдаёт BGRX little-endian; предыдущий big-endian=1 искажал цвета.
     stream.write_all(&BGRX_PIXEL_FORMAT)?;
-    // Raw (0), DesktopSize (-223) и ExtendedDesktopSize (-308).
+    // Raw (0), DesktopSize (-223), ExtendedDesktopSize (-308) и
+    // QEMU ExtendedKeyEvent (-258), подтверждаемый сервером отдельным rect.
     stream.write_all(&[
-        2, 0, 0, 3, 0, 0, 0, 0, 255, 255, 255, 33, 255, 255, 254, 204,
+        2, 0, 0, 4,
+        0, 0, 0, 0,
+        255, 255, 255, 33,
+        255, 255, 254, 204,
+        255, 255, 254, 254,
     ])?;
     request_frame(stream, width, height, false)?;
     Ok((width, height))
@@ -296,6 +325,7 @@ fn read_frames_with_size(
     events: &Mutex<Option<Event>>,
     received_frames: &AtomicU64,
     resize_status: &Mutex<Option<ResizeStatus>>,
+    extended_keyboard: &std::sync::atomic::AtomicBool,
     mut width: u16,
     mut height: u16,
 ) -> io::Result<()> {
@@ -318,6 +348,12 @@ fn read_frames_with_size(
                     let rw = read_u16(&mut stream)?;
                     let rh = read_u16(&mut stream)?;
                     let encoding = read_u32(&mut stream)? as i32;
+                    if encoding == -258 {
+                        // Сервер подтвердил расширение, не отправляем
+                        // scancode-пакеты раньше этого события.
+                        extended_keyboard.store(true, Ordering::Release);
+                        continue;
+                    }
                     if encoding == -223 {
                         check_dimensions(rw, rh)?;
                         if (width, height) != (rw, rh) {
@@ -495,6 +531,13 @@ fn encode_input(input: Input) -> Vec<u8> {
             packet.extend(keysym.to_be_bytes());
             packet
         }
+        Input::ScanKey { keysym, scancode, down } => {
+            let mut packet = vec![255, 0];
+            packet.extend(u16::from(down).to_be_bytes());
+            packet.extend(keysym.to_be_bytes());
+            packet.extend(scancode.to_be_bytes());
+            packet
+        }
         Input::Resize { width, height } => {
             // Client SetDesktopSize (251), один монитор id 0, origin 0,0.
             let mut packet = vec![251, 0];
@@ -561,6 +604,22 @@ mod tests {
                 down: true
             }),
             [4, 1, 0, 0, 0, 0, 0xff, 0x0d]
+        );
+    }
+
+    #[test]
+    fn qemu_extended_key_event_matches_rfb_specification() {
+        assert_eq!(
+            encode_input(Input::ScanKey {
+                keysym: 0x32, scancode: 0x03, down: true
+            }),
+            [255, 0, 0, 1, 0, 0, 0, 0x32, 0, 0, 0, 3]
+        );
+        assert_eq!(
+            encode_input(Input::ScanKey {
+                keysym: 0xff09, scancode: 0x0f, down: false
+            }),
+            [255, 0, 0, 0, 0, 0, 0xff, 9, 0, 0, 0, 0x0f]
         );
     }
 
