@@ -372,11 +372,16 @@ pub fn list() -> Result<Vec<Machine>, String> {
                 .map(|value| {
                     let guest = &value["guest"];
                     if guest["status"] == "connected" {
-                        format!("connected · v{} · RTT {} ms", guest["agent_version"].as_str().unwrap_or("?"), guest["rtt_ms"].as_u64().unwrap_or(0))
+                        format!(
+                            "connected · v{} · RTT {} ms",
+                            guest["agent_version"].as_str().unwrap_or("?"),
+                            guest["rtt_ms"].as_u64().unwrap_or(0)
+                        )
                     } else {
                         guest["status"].as_str().unwrap_or("unknown").to_owned()
                     }
-                }).unwrap_or_else(|_| "unavailable".into());
+                })
+                .unwrap_or_else(|_| "unavailable".into());
         }
     }
     Ok(machines)

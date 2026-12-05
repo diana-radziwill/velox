@@ -10,8 +10,8 @@ mod file_picker;
 mod ipc;
 mod native_viewer;
 mod rfb;
-mod vm_state;
 mod ui;
+mod vm_state;
 
 use ui::Page;
 
@@ -395,30 +395,44 @@ impl Desktop {
         let Some(id) = self.selected.clone() else {
             return;
         };
-        if !self.machines.iter().any(|vm| vm.id == id && vm_state::allows("vm-viewer", &vm.state)) {
+        if !self
+            .machines
+            .iter()
+            .any(|vm| vm.id == id && vm_state::allows("vm-viewer", &vm.state))
+        {
             return;
         }
         self.creating = false;
         self.iso_menu = false;
         self.page = Page::Viewer;
-        if self.embedded.as_ref().is_some_and(|(current, _)| current == &id) {
+        if self
+            .embedded
+            .as_ref()
+            .is_some_and(|(current, _)| current == &id)
+        {
             cx.notify();
             return;
         }
         self.action_busy = true;
         self.active_operation = Some("Подключение RFB".into());
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move {
-                let socket = ipc::native_viewer_socket(&id)?;
-                let viewer = rfb::Viewer::connect(Path::new(&socket))?;
-                Ok::<_, String>((id, viewer))
-            }).await;
+            let result = cx
+                .background_spawn(async move {
+                    let socket = ipc::native_viewer_socket(&id)?;
+                    let viewer = rfb::Viewer::connect(Path::new(&socket))?;
+                    Ok::<_, String>((id, viewer))
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
                 this.active_operation = None;
                 match result {
-                    Ok((id, viewer)) if this.selected.as_deref() == Some(id.as_str()) && this.page == Page::Viewer => {
-                        let entity = cx.new(|cx| native_viewer::NativeViewer::new(id.clone(), viewer, cx));
+                    Ok((id, viewer))
+                        if this.selected.as_deref() == Some(id.as_str())
+                            && this.page == Page::Viewer =>
+                    {
+                        let entity =
+                            cx.new(|cx| native_viewer::NativeViewer::new(id.clone(), viewer, cx));
                         this.embedded = Some((id, entity));
                         this.message = "Viewer подключён".into();
                     }
@@ -430,7 +444,8 @@ impl Desktop {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// Создаёт новую Windows-конфигурацию, не создавая дисков и не запуская QEMU.
@@ -969,8 +984,6 @@ impl Desktop {
         })
         .detach();
     }
-
-
 }
 
 /// Открывает главное окно под Wayland (или X11 при отсутствии Wayland).

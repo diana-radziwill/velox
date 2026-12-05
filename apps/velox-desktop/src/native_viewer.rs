@@ -887,9 +887,16 @@ impl Render for NativeViewer {
         let embedded = self.embedded_region.is_some();
         let size = window.viewport_size();
         let (left, top, width, height) = self.embedded_region.unwrap_or((
-            0.0, 0.0, f32::from(size.width), f32::from(size.height),
+            0.0,
+            0.0,
+            f32::from(size.width),
+            f32::from(size.height),
         ));
-        let (margin, header, footer) = if embedded { (0.0, 26.0, 28.0) } else { (VIEWPORT_MARGIN, HEADER_HEIGHT, FOOTER_HEIGHT) };
+        let (margin, header, footer) = if embedded {
+            (0.0, 26.0, 28.0)
+        } else {
+            (VIEWPORT_MARGIN, HEADER_HEIGHT, FOOTER_HEIGHT)
+        };
         let viewport = if embedded {
             Viewport {
                 left,
