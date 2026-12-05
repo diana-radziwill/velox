@@ -11,7 +11,10 @@ mod wayland_input;
 use crate::rfb::{Event, Frame, Input, Viewer};
 use crate::ui::capture::CaptureIndicator;
 use crate::ui::theme::{CYAN, MUTED, TEXT, button};
-use display::{Control, Mode, preference::{self, Preference}};
+use display::{
+    Control, Mode,
+    preference::{self, Preference},
+};
 use gpui::{
     App, Bounds, Context, CursorStyle, Entity, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
@@ -138,7 +141,12 @@ impl Viewport {
 }
 
 /// Открывает самостоятельное GPUI окно: QEMU продолжает жить в демоне.
-pub fn open(cx: &mut App, session: Viewer, title: &str, preference: Preference) -> Result<(), String> {
+pub fn open(
+    cx: &mut App,
+    session: Viewer,
+    title: &str,
+    preference: Preference,
+) -> Result<(), String> {
     let bounds = Bounds::centered(None, size(px(1050.), px(750.)), cx);
     let name = title.to_owned();
     cx.open_window(
@@ -202,7 +210,12 @@ pub struct NativeViewer {
 
 impl NativeViewer {
     /// Создаёт представление и настраивает опрос готовых кадров (без блокировки UI).
-    pub(crate) fn new(title: String, transport: Viewer, preference: Preference, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        title: String,
+        transport: Viewer,
+        preference: Preference,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.spawn(async move |this, cx| {
             loop {
                 Timer::after(Duration::from_millis(16)).await;
@@ -344,10 +357,14 @@ impl NativeViewer {
         let id = self.title.clone();
         preference::remember(&id, Preference::from_control(&self.display));
         cx.spawn(async move |_, cx| {
-            if let Err(error) = cx.background_spawn(async move { preference::persist(&id) }).await {
+            if let Err(error) = cx
+                .background_spawn(async move { preference::persist(&id) })
+                .await
+            {
                 eprintln!("Velox Viewer: ошибка сохранения режима: {error}");
             }
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1260,22 +1277,22 @@ impl Render for NativeViewer {
                             )),
                     )
                     .when(fixed_menu, |header| {
-                        header.child(
-                            div()
-                                .flex()
-                                .gap_1()
-                                .flex_wrap()
-                                .children(display::PRESETS.iter().enumerate().map(|(index, &(w, h))| {
-                                    button(
-                                        ("fixed-preset", index),
-                                        format!("{w}×{h}"),
-                                        if mode == Mode::Fixed && self.display.preset == index { CYAN } else { TEXT },
-                                        true,
-                                        cx,
-                                        move |view, _, _, cx| view.select_fixed(index, cx),
-                                    )
-                                })),
-                        )
+                        header.child(div().flex().gap_1().flex_wrap().children(
+                            display::PRESETS.iter().enumerate().map(|(index, &(w, h))| {
+                                button(
+                                    ("fixed-preset", index),
+                                    format!("{w}×{h}"),
+                                    if mode == Mode::Fixed && self.display.preset == index {
+                                        CYAN
+                                    } else {
+                                        TEXT
+                                    },
+                                    true,
+                                    cx,
+                                    move |view, _, _, cx| view.select_fixed(index, cx),
+                                )
+                            }),
+                        ))
                     })
                     .when(!fixed_menu, |header| {
                         header.child(

@@ -164,7 +164,8 @@ impl Desktop {
                 section("Graphics")
                     .child(detail(
                         "GPU",
-                        vm.video.map_or("unknown / update daemon", ipc::VideoModel::label),
+                        vm.video
+                            .map_or("unknown / update daemon", ipc::VideoModel::label),
                     ))
                     .child(
                         div()
@@ -173,7 +174,11 @@ impl Desktop {
                             .child(button(
                                 "gpu-std",
                                 "Standard VGA",
-                                if vm.video == Some(ipc::VideoModel::Standard) { CYAN } else { TEXT },
+                                if vm.video == Some(ipc::VideoModel::Standard) {
+                                    CYAN
+                                } else {
+                                    TEXT
+                                },
                                 enabled && vm.video == Some(ipc::VideoModel::Virtio),
                                 cx,
                                 |this, _, _, cx| this.set_video(ipc::VideoModel::Standard, cx),
@@ -181,7 +186,11 @@ impl Desktop {
                             .child(button(
                                 "gpu-virtio",
                                 "VirtIO GPU",
-                                if vm.video == Some(ipc::VideoModel::Virtio) { CYAN } else { TEXT },
+                                if vm.video == Some(ipc::VideoModel::Virtio) {
+                                    CYAN
+                                } else {
+                                    TEXT
+                                },
                                 enabled && vm.video == Some(ipc::VideoModel::Standard),
                                 cx,
                                 |this, _, _, cx| this.set_video(ipc::VideoModel::Virtio, cx),

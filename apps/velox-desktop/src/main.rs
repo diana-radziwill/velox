@@ -402,10 +402,12 @@ impl Desktop {
                 this.action_busy = false;
                 this.active_operation = None;
                 this.message = match result {
-                    Ok((id, viewer, preference)) => match native_viewer::open(cx, viewer, &id, preference) {
-                        Ok(()) => format!("Нативный GPUI Viewer открыт: {id}"),
-                        Err(error) => format!("Не удалось открыть окно Viewer: {error}"),
-                    },
+                    Ok((id, viewer, preference)) => {
+                        match native_viewer::open(cx, viewer, &id, preference) {
+                            Ok(()) => format!("Нативный GPUI Viewer открыт: {id}"),
+                            Err(error) => format!("Не удалось открыть окно Viewer: {error}"),
+                        }
+                    }
                     Err(error) => format!("Не удалось подключить VNC: {error}"),
                 };
                 cx.notify();
@@ -459,8 +461,9 @@ impl Desktop {
                         if this.selected.as_deref() == Some(id.as_str())
                             && this.page == Page::Viewer =>
                     {
-                        let entity =
-                            cx.new(|cx| native_viewer::NativeViewer::new(id.clone(), viewer, preference, cx));
+                        let entity = cx.new(|cx| {
+                            native_viewer::NativeViewer::new(id.clone(), viewer, preference, cx)
+                        });
                         this.embedded = Some((id, entity));
                         this.message = "Viewer подключён".into();
                     }
@@ -613,7 +616,8 @@ impl Desktop {
                 this.active_operation = None;
                 match result {
                     Ok(()) => {
-                        if let Some(vm) = this.machines.iter_mut().find(|vm| vm.id == requested_id) {
+                        if let Some(vm) = this.machines.iter_mut().find(|vm| vm.id == requested_id)
+                        {
                             vm.video = Some(model);
                         }
                         this.message = format!("GPU: {} при следующем запуске", model.label());

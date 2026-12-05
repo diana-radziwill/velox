@@ -58,7 +58,11 @@ impl Preference {
 
 /// Имя файла кодирует ID без возможности выхода за каталог.
 fn file_name(id: &str) -> String {
-    let hex = id.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let hex = id
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     format!("{hex}.conf")
 }
 
@@ -72,7 +76,11 @@ fn path(id: &str) -> Option<PathBuf> {
 
 /// Читается в фоновом потоке до открытия Viewer.
 pub(crate) fn load(id: &str) -> Preference {
-    if let Some(value) = DESIRED.lock().ok().and_then(|values| values.get(id).copied()) {
+    if let Some(value) = DESIRED
+        .lock()
+        .ok()
+        .and_then(|values| values.get(id).copied())
+    {
         return value;
     }
     path(id)
