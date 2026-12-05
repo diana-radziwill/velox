@@ -11,7 +11,7 @@ use gpui::{
     div, img, prelude::*, px, rgb, size,
 };
 use image::{Frame as ImageFrame, RgbaImage};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -107,7 +107,7 @@ pub struct NativeViewer {
     /// Фактически отправленные гостю модификаторы, отдельно от GPUI.
     sent_modifiers: Modifiers,
     /// Физические клавиши, нажатые в госте: отпускаются при выходе мыши.
-    pressed_keys: BTreeSet<u32>,
+    pressed_keys: BTreeMap<String, u32>,
     /// Захват обычного ввода ограничен видимой областью гостевого экрана.
     guest_hovered: bool,
     /// Диагностика фактического получения GPUI событий колеса.
@@ -220,7 +220,7 @@ impl NativeViewer {
             height: 0,
             buttons: 0,
             sent_modifiers: Modifiers::none(),
-            pressed_keys: BTreeSet::new(),
+            pressed_keys: BTreeMap::new(),
             guest_hovered: false,
             wheel_events: 0,
             wheel_ticks: 0,
@@ -256,7 +256,7 @@ impl NativeViewer {
 
     /// Отпускает физические клавиши и модификаторы при потере захвата.
     fn release_guest_input(&mut self) {
-        for symbol in std::mem::take(&mut self.pressed_keys) {
+        for (_, symbol) in std::mem::take(&mut self.pressed_keys) {
             self.transport.send(Input::Key {
                 keysym: symbol,
                 down: false,
@@ -319,16 +319,20 @@ impl NativeViewer {
     fn key_event(&mut self, stroke: &Keystroke, down: bool) {
         let events = keyboard_events(&mut self.sent_modifiers, stroke, down);
         for event in events {
-            if let Input::Key { keysym, down } = event {
-                if !modifier_key(&stroke.key) {
-                    if down {
-                        self.pressed_keys.insert(keysym);
+            match event {
+                Input::Key { keysym, down } if !modifier_key(&stroke.key) => {
+                    // На KeyUp раскладка/Shift могли уже измениться.
+                    // Освобождаем именно keysym нажатия этой физической клавиши.
+                    let symbol = if down {
+                        self.pressed_keys.insert(stroke.key.clone(), keysym);
+                        keysym
                     } else {
-                        self.pressed_keys.remove(&keysym);
-                    }
+                        self.pressed_keys.remove(&stroke.key).unwrap_or(keysym)
+                    };
+                    self.transport.send(Input::Key { keysym: symbol, down });
                 }
+                event => self.transport.send(event),
             }
-            self.transport.send(event);
         }
     }
 
