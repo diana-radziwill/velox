@@ -1058,7 +1058,10 @@ impl Store {
                     return json!({"ok": false, "error": "не указан ID"});
                 };
                 if request["command"] == "vm-display-status" {
-                    let Some(serial) = request["serial"].as_u64().and_then(|n| u32::try_from(n).ok()) else {
+                    let Some(serial) = request["serial"]
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                    else {
                         return json!({"ok": false, "error": "invalid display serial"});
                     };
                     return match self.supervisor.display_status(id, serial) {
@@ -1066,9 +1069,15 @@ impl Store {
                         Err(error) => json!({"ok": false, "error": error}),
                     };
                 }
-                let width = request["width"].as_u64().and_then(|n| u16::try_from(n).ok());
-                let height = request["height"].as_u64().and_then(|n| u16::try_from(n).ok());
-                let (Some(width), Some(height), Some(nearest)) = (width, height, request["nearest"].as_bool()) else {
+                let width = request["width"]
+                    .as_u64()
+                    .and_then(|n| u16::try_from(n).ok());
+                let height = request["height"]
+                    .as_u64()
+                    .and_then(|n| u16::try_from(n).ok());
+                let (Some(width), Some(height), Some(nearest)) =
+                    (width, height, request["nearest"].as_bool())
+                else {
                     return json!({"ok": false, "error": "invalid display request"});
                 };
                 match self.supervisor.request_display(id, width, height, nearest) {

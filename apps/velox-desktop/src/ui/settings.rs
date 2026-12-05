@@ -144,8 +144,21 @@ impl Desktop {
                             .text_color(rgb(MUTED))
                             .child("Text only · 8 KiB · current VM · off on exit"),
                     )
-                    .child(detail("display", if vm.guest_status.contains("+display1") && vm.session_status.starts_with("connected") { "available" } else { "Guest Tools update / session required" }))
-                    .child(div().text_color(rgb(MUTED)).child("Display modes in Viewer · Layout not available yet")),
+                    .child(detail(
+                        "display",
+                        if vm.guest_status.contains("+display1")
+                            && vm.session_status.starts_with("connected")
+                        {
+                            "available"
+                        } else {
+                            "Guest Tools update / session required"
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child("Display modes in Viewer · Layout not available yet"),
+                    ),
             )
             .child(
                 section("CPU / RAM")

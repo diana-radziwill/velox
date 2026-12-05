@@ -47,7 +47,11 @@ pub fn run(worker: bool) -> ! {
                             .as_ref()
                             .and_then(|monitor| monitor.clipboard(request))
                     },
-                    |request| monitor.as_ref().and_then(|monitor| monitor.display(request)),
+                    |request| {
+                        monitor
+                            .as_ref()
+                            .and_then(|monitor| monitor.display(request))
+                    },
                 ) {
                     report(worker, &format!("VGP connection closed: {error}"));
                 }

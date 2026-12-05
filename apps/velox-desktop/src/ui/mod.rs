@@ -407,13 +407,20 @@ impl Render for Desktop {
         let size = window.viewport_size();
         let fullscreen_viewer = window.is_fullscreen() && self.embedded.is_some();
         let region = if fullscreen_viewer {
-            (0.0, 0.0, f32::from(size.width), (f32::from(size.height) - STATUS).max(1.0))
-        } else { (
-            SIDEBAR,
-            TITLE + TOOLBAR + TABS,
-            (f32::from(size.width) - SIDEBAR).max(1.0),
-            (f32::from(size.height) - TITLE - TOOLBAR - TABS - STATUS).max(1.0),
-        ) };
+            (
+                0.0,
+                0.0,
+                f32::from(size.width),
+                (f32::from(size.height) - STATUS).max(1.0),
+            )
+        } else {
+            (
+                SIDEBAR,
+                TITLE + TOOLBAR + TABS,
+                (f32::from(size.width) - SIDEBAR).max(1.0),
+                (f32::from(size.height) - TITLE - TOOLBAR - TABS - STATUS).max(1.0),
+            )
+        };
         let embedded = self.embedded.as_ref().map(|(_, view)| view.clone());
         if let Some(view) = &embedded {
             view.update(cx, |viewer, cx| viewer.set_region(region, cx));
@@ -446,24 +453,27 @@ impl Render for Desktop {
                     });
                 }
             }))
-            .when(!fullscreen_viewer, |root| root.child(
-                div()
-                    .h(px(TITLE))
-                    .flex_shrink_0()
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .border_b_1()
-                    .border_color(rgb(STROKE))
-                    .child("VELOX / VMs")
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(MUTED))
-                            .child("Linux · KVM"),
-                    ),
-            ).child(self.toolbar(cx)))
+            .when(!fullscreen_viewer, |root| {
+                root.child(
+                    div()
+                        .h(px(TITLE))
+                        .flex_shrink_0()
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(rgb(STROKE))
+                        .child("VELOX / VMs")
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(MUTED))
+                                .child("Linux · KVM"),
+                        ),
+                )
+                .child(self.toolbar(cx))
+            })
             .child(
                 div()
                     .flex_1()
@@ -477,65 +487,67 @@ impl Render for Desktop {
                             .min_h(px(0.))
                             .flex()
                             .flex_col()
-                            .when(!fullscreen_viewer, |panel| panel.child(
-                                div()
-                                    .h(px(TABS))
-                                    .flex_shrink_0()
-                                    .px_2()
-                                    .gap_2()
-                                    .flex()
-                                    .items_center()
-                                    .border_b_1()
-                                    .border_color(rgb(STROKE))
-                                    .child(button(
-                                        "tab-overview",
-                                        "overview",
-                                        if page == Page::Overview { CYAN } else { MUTED },
-                                        !busy,
-                                        cx,
-                                        |this, _, _, cx| {
-                                            this.page(Page::Overview);
-                                            cx.notify();
-                                        },
-                                    ))
-                                    .child(button(
-                                        "tab-viewer",
-                                        "viewer",
-                                        if page == Page::Viewer { CYAN } else { MUTED },
-                                        !busy && can_view,
-                                        cx,
-                                        |this, _, _, cx| {
-                                            this.open_embedded(cx);
-                                            cx.notify();
-                                        },
-                                    ))
-                                    .child(button(
-                                        "tab-settings",
-                                        "settings",
-                                        if page == Page::Settings { CYAN } else { MUTED },
-                                        !busy && vm.is_some(),
-                                        cx,
-                                        |this, _, _, cx| {
-                                            this.page(Page::Settings);
-                                            cx.notify();
-                                        },
-                                    ))
-                                    .child(button(
-                                        "tab-diagnostics",
-                                        "diagnostics",
-                                        if page == Page::Diagnostics {
-                                            CYAN
-                                        } else {
-                                            MUTED
-                                        },
-                                        !busy && vm.is_some(),
-                                        cx,
-                                        |this, _, _, cx| {
-                                            this.page(Page::Diagnostics);
-                                            cx.notify();
-                                        },
-                                    )),
-                            ))
+                            .when(!fullscreen_viewer, |panel| {
+                                panel.child(
+                                    div()
+                                        .h(px(TABS))
+                                        .flex_shrink_0()
+                                        .px_2()
+                                        .gap_2()
+                                        .flex()
+                                        .items_center()
+                                        .border_b_1()
+                                        .border_color(rgb(STROKE))
+                                        .child(button(
+                                            "tab-overview",
+                                            "overview",
+                                            if page == Page::Overview { CYAN } else { MUTED },
+                                            !busy,
+                                            cx,
+                                            |this, _, _, cx| {
+                                                this.page(Page::Overview);
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(button(
+                                            "tab-viewer",
+                                            "viewer",
+                                            if page == Page::Viewer { CYAN } else { MUTED },
+                                            !busy && can_view,
+                                            cx,
+                                            |this, _, _, cx| {
+                                                this.open_embedded(cx);
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(button(
+                                            "tab-settings",
+                                            "settings",
+                                            if page == Page::Settings { CYAN } else { MUTED },
+                                            !busy && vm.is_some(),
+                                            cx,
+                                            |this, _, _, cx| {
+                                                this.page(Page::Settings);
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(button(
+                                            "tab-diagnostics",
+                                            "diagnostics",
+                                            if page == Page::Diagnostics {
+                                                CYAN
+                                            } else {
+                                                MUTED
+                                            },
+                                            !busy && vm.is_some(),
+                                            cx,
+                                            |this, _, _, cx| {
+                                                this.page(Page::Diagnostics);
+                                                cx.notify();
+                                            },
+                                        )),
+                                )
+                            })
                             .when_some(embedded, |p, view| p.child(view))
                             .when(self.embedded.is_none(), |p| {
                                 p.child(

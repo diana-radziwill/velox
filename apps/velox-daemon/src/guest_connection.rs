@@ -13,8 +13,8 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 use velox_protocol::{
-    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, Message, SESSION_EXTENSION, SessionStatus, VERSION, read_frame,
-    write_frame,
+    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, Message, SESSION_EXTENSION, SessionStatus,
+    VERSION, read_frame, write_frame,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -53,14 +53,22 @@ impl GuestConnection {
         thread::spawn(move || {
             while !worker_stop.load(Ordering::Acquire) {
                 if let Ok(mut stream) = UnixStream::connect(&path) {
-                    let _ =
-                        run_session(&mut stream, &worker_stop, &worker_status, &worker_clipboard, &worker_display);
+                    let _ = run_session(
+                        &mut stream,
+                        &worker_stop,
+                        &worker_status,
+                        &worker_clipboard,
+                        &worker_display,
+                    );
                 }
                 worker_clipboard
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .revoke(None);
-                worker_display.lock().unwrap_or_else(|e| e.into_inner()).cancel();
+                worker_display
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .cancel();
                 set_status(&worker_status, Status::Waiting);
                 wait(&worker_stop, INTERVAL);
             }
@@ -105,18 +113,29 @@ impl GuestConnection {
     /// Запрашивает режим только при подтверждённой интерактивной сессии.
     pub fn request_display(&self, width: u16, height: u16, nearest: bool) -> Result<u32, String> {
         let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
-        let Status::Connected { agent_version, session: Some(SessionStatus::Connected(session)), .. } = &*status else {
+        let Status::Connected {
+            agent_version,
+            session: Some(SessionStatus::Connected(session)),
+            ..
+        } = &*status
+        else {
             return Err("Session Agent unavailable".into());
         };
         if !agent_version.contains(DISPLAY_EXTENSION) {
             return Err("Display extension unavailable; update Guest Tools".into());
         }
-        self.display.lock().unwrap_or_else(|e| e.into_inner()).queue(width, height, nearest, *session)
+        self.display
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue(width, height, nearest, *session)
     }
 
     /// Снимок результата по serial, не блокирует UI на VGP.
     pub fn display_status(&self, serial: u32) -> Value {
-        self.display.lock().unwrap_or_else(|e| e.into_inner()).snapshot(serial)
+        self.display
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot(serial)
     }
 
     /// Возвращает только подтверждённое handshake/heartbeat состояние.
@@ -289,13 +308,27 @@ fn run_session(
             id = id.checked_add(1).unwrap_or(2);
         }
         if supports_display {
-            let session_id = match session { Some(SessionStatus::Connected(id)) => Some(id), _ => None };
-            let request = display.lock().unwrap_or_else(|e| e.into_inner()).next(session_id);
-            let Message::DisplayReply(result) = exchange(stream, stop, id, Message::DisplayExchange(request))? else {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "VGP display reply"));
+            let session_id = match session {
+                Some(SessionStatus::Connected(id)) => Some(id),
+                _ => None,
+            };
+            let request = display
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .next(session_id);
+            let Message::DisplayReply(result) =
+                exchange(stream, stop, id, Message::DisplayExchange(request))?
+            else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "VGP display reply",
+                ));
             };
             if let Some(result) = result {
-                display.lock().unwrap_or_else(|e| e.into_inner()).accept(result);
+                display
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .accept(result);
             }
             id = id.checked_add(1).unwrap_or(2);
         }

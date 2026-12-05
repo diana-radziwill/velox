@@ -38,7 +38,12 @@ impl DisplayResult {
 
     /// Отрицательный ответ без неподтверждённых размеров.
     pub fn failure(serial: u32, code: u8) -> Self {
-        Self { serial, width: 0, height: 0, code }
+        Self {
+            serial,
+            width: 0,
+            height: 0,
+            code,
+        }
     }
 }
 
@@ -59,11 +64,36 @@ mod tests {
     use super::*;
     #[test]
     fn rejects_invalid_and_prefers_near_modes() {
-        let request = DisplayRequest { serial: 1, width: 850, height: 572, nearest: true };
+        let request = DisplayRequest {
+            serial: 1,
+            width: 850,
+            height: 572,
+            nearest: true,
+        };
         assert!(request.valid());
-        assert!(!DisplayRequest { width: 0, ..request }.valid());
-        assert!(!DisplayRequest { serial: 0, ..request }.valid());
+        assert!(
+            !DisplayRequest {
+                width: 0,
+                ..request
+            }
+            .valid()
+        );
+        assert!(
+            !DisplayRequest {
+                serial: 0,
+                ..request
+            }
+            .valid()
+        );
         assert!(score(request, 800, 600) < score(request, 1280, 800));
-        assert!(!DisplayResult { serial: 1, width: 0, height: 0, code: 1 }.valid());
+        assert!(
+            !DisplayResult {
+                serial: 1,
+                width: 0,
+                height: 0,
+                code: 1
+            }
+            .valid()
+        );
     }
 }

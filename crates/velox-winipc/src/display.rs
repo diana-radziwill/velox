@@ -31,13 +31,25 @@ pub fn apply_display(request: DisplayRequest) -> DisplayResult {
     };
     let mut best: Option<(u64, DEVMODEW)> = None;
     for index in 0..512 {
-        let Some(candidate) = mode(index) else { break; };
-        let Some((w, h)) = dimensions(&candidate) else { continue; };
-        if candidate.dmBitsPerPel < 32 || (!request.nearest && (w, h) != (request.width, request.height)) {
+        let Some(candidate) = mode(index) else {
+            break;
+        };
+        let Some((w, h)) = dimensions(&candidate) else {
+            continue;
+        };
+        if candidate.dmBitsPerPel < 32
+            || (!request.nearest && (w, h) != (request.width, request.height))
+        {
             continue;
         }
         // Сохраняем текущую частоту при равенстве геометрии.
-        let rank = score(request, w, h) * 1024 + u64::from(candidate.dmDisplayFrequency.abs_diff(current.dmDisplayFrequency).min(1023));
+        let rank = score(request, w, h) * 1024
+            + u64::from(
+                candidate
+                    .dmDisplayFrequency
+                    .abs_diff(current.dmDisplayFrequency)
+                    .min(1023),
+            );
         if best.as_ref().is_none_or(|(old, _)| rank < *old) {
             best = Some((rank, candidate));
         }
@@ -59,7 +71,12 @@ pub fn apply_display(request: DisplayRequest) -> DisplayResult {
         }
     }
     if mode(ENUM_CURRENT_SETTINGS).as_ref().and_then(dimensions) == Some(expected) {
-        DisplayResult { serial: request.serial, width: expected.0, height: expected.1, code: 1 }
+        DisplayResult {
+            serial: request.serial,
+            width: expected.0,
+            height: expected.1,
+            code: 1,
+        }
     } else {
         DisplayResult::failure(request.serial, 3)
     }

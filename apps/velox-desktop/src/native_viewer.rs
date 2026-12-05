@@ -9,9 +9,9 @@ mod side_mouse;
 mod wayland_input;
 
 use crate::rfb::{Event, Frame, Input, Viewer};
-use crate::ui::theme::{button, CYAN, MUTED, TEXT};
-use display::{Control, Mode};
 use crate::ui::capture::CaptureIndicator;
+use crate::ui::theme::{CYAN, MUTED, TEXT, button};
+use display::{Control, Mode};
 use gpui::{
     App, Bounds, Context, CursorStyle, Entity, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
@@ -81,7 +81,8 @@ impl Viewport {
 
     /// Масштаб Fit, общий для изображения и ввода.
     fn fit_scale(self, guest_width: u16, guest_height: u16) -> f32 {
-        (self.width / f32::from(guest_width.max(1))).min(self.height / f32::from(guest_height.max(1)))
+        (self.width / f32::from(guest_width.max(1)))
+            .min(self.height / f32::from(guest_height.max(1)))
     }
 
     /// Преобразует координаты окна в координаты гостя, исключая letterbox-поля.
@@ -93,13 +94,32 @@ impl Viewport {
         guest_width: u16,
         guest_height: u16,
     ) -> Option<(u16, u16)> {
-        self.guest_position_scaled(x, y, guest_width, guest_height, self.fit_scale(guest_width, guest_height))
+        self.guest_position_scaled(
+            x,
+            y,
+            guest_width,
+            guest_height,
+            self.fit_scale(guest_width, guest_height),
+        )
     }
 
     /// Учитывает центрированное изображение, crop и DPI для Pixel Perfect.
-    fn guest_position_scaled(self, x: f32, y: f32, guest_width: u16, guest_height: u16, scale: f32) -> Option<(u16, u16)> {
-        if guest_width == 0 || guest_height == 0 || scale <= 0.0
-            || x < self.left || y < self.top || x >= self.left + self.width || y >= self.top + self.height {
+    fn guest_position_scaled(
+        self,
+        x: f32,
+        y: f32,
+        guest_width: u16,
+        guest_height: u16,
+        scale: f32,
+    ) -> Option<(u16, u16)> {
+        if guest_width == 0
+            || guest_height == 0
+            || scale <= 0.0
+            || x < self.left
+            || y < self.top
+            || x >= self.left + self.width
+            || y >= self.top + self.height
+        {
             return None;
         }
         let content_width = f32::from(guest_width) * scale;
@@ -332,7 +352,8 @@ impl NativeViewer {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// Устанавливает точную область вложенного Viewer в координатах окна.
@@ -411,7 +432,8 @@ impl NativeViewer {
 
     /// Точка ввода рассчитывается по последней реально отрисованной геометрии.
     fn guest_position(&self, x: f32, y: f32) -> Option<(u16, u16)> {
-        self.viewport.guest_position_scaled(x, y, self.width, self.height, self.image_scale)
+        self.viewport
+            .guest_position_scaled(x, y, self.width, self.height, self.image_scale)
     }
 
     /// Включает захват при наведении на изображение, снимает при уходе.
@@ -1037,7 +1059,11 @@ impl Render for NativeViewer {
             Viewport::from_window(width, height)
         };
         let dpi = window.scale_factor().max(0.5);
-        let physical = Viewport { width: viewport.width * dpi, height: viewport.height * dpi, ..viewport };
+        let physical = Viewport {
+            width: viewport.width * dpi,
+            height: viewport.height * dpi,
+            ..viewport
+        };
         let target = self.display.target(physical.requested_resolution());
         if target != self.last_requested_resolution && target != self.pending_resolution {
             self.resize_changed_at = Instant::now();
@@ -1147,16 +1173,62 @@ impl Render for NativeViewer {
                             .gap_1()
                             .items_center()
                             .overflow_hidden()
-                            .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_color(rgb(TEXT)).child(format!("Viewer — {title}")))
-                            .child(button("display-fit", "fit", if mode == Mode::Fit { CYAN } else { MUTED }, true, cx, |view, _, _, cx| view.select_display(Mode::Fit, cx)))
-                            .child(button("display-dynamic", "dynamic", if mode == Mode::Dynamic { CYAN } else { MUTED }, true, cx, |view, _, _, cx| view.select_display(Mode::Dynamic, cx)))
-                            .child(button("display-pixel", "pixel", if mode == Mode::Pixel { CYAN } else { MUTED }, true, cx, |view, _, _, cx| view.select_display(Mode::Pixel, cx)))
-                            .child(button("display-fixed", format!("fixed {fixed_w}×{fixed_h}"), if mode == Mode::Fixed { CYAN } else { MUTED }, true, cx, |view, _, _, cx| view.select_display(Mode::Fixed, cx)))
-                            .child(button("display-fullscreen", if window.is_fullscreen() { "exit full" } else { "fullscreen" }, TEXT, true, cx, |view, _, window, cx| {
-                                view.release_guest_input();
-                                window.toggle_fullscreen();
-                                cx.notify();
-                            })),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .text_color(rgb(TEXT))
+                                    .child(format!("Viewer — {title}")),
+                            )
+                            .child(button(
+                                "display-fit",
+                                "fit",
+                                if mode == Mode::Fit { CYAN } else { MUTED },
+                                true,
+                                cx,
+                                |view, _, _, cx| view.select_display(Mode::Fit, cx),
+                            ))
+                            .child(button(
+                                "display-dynamic",
+                                "dynamic",
+                                if mode == Mode::Dynamic { CYAN } else { MUTED },
+                                true,
+                                cx,
+                                |view, _, _, cx| view.select_display(Mode::Dynamic, cx),
+                            ))
+                            .child(button(
+                                "display-pixel",
+                                "pixel",
+                                if mode == Mode::Pixel { CYAN } else { MUTED },
+                                true,
+                                cx,
+                                |view, _, _, cx| view.select_display(Mode::Pixel, cx),
+                            ))
+                            .child(button(
+                                "display-fixed",
+                                format!("fixed {fixed_w}×{fixed_h}"),
+                                if mode == Mode::Fixed { CYAN } else { MUTED },
+                                true,
+                                cx,
+                                |view, _, _, cx| view.select_display(Mode::Fixed, cx),
+                            ))
+                            .child(button(
+                                "display-fullscreen",
+                                if window.is_fullscreen() {
+                                    "exit full"
+                                } else {
+                                    "fullscreen"
+                                },
+                                TEXT,
+                                true,
+                                cx,
+                                |view, _, window, cx| {
+                                    view.release_guest_input();
+                                    window.toggle_fullscreen();
+                                    cx.notify();
+                                },
+                            )),
                     )
                     .child(
                         div()
@@ -1343,10 +1415,24 @@ mod tests {
 
     #[test]
     fn pixel_mapping_crops_and_accounts_for_dpi() {
-        let viewport = Viewport { left: 10.0, top: 20.0, width: 400.0, height: 300.0 };
-        assert_eq!(viewport.guest_position_scaled(210.0, 170.0, 1280, 800, 0.5), Some((640, 400)));
-        assert_eq!(viewport.guest_position_scaled(9.0, 170.0, 1280, 800, 0.5), None);
-        assert_eq!(viewport.guest_position_scaled(10.0, 20.0, 1280, 800, 0.5), Some((240, 100)));
+        let viewport = Viewport {
+            left: 10.0,
+            top: 20.0,
+            width: 400.0,
+            height: 300.0,
+        };
+        assert_eq!(
+            viewport.guest_position_scaled(210.0, 170.0, 1280, 800, 0.5),
+            Some((640, 400))
+        );
+        assert_eq!(
+            viewport.guest_position_scaled(9.0, 170.0, 1280, 800, 0.5),
+            None
+        );
+        assert_eq!(
+            viewport.guest_position_scaled(10.0, 20.0, 1280, 800, 0.5),
+            Some((240, 100))
+        );
     }
 
     #[test]

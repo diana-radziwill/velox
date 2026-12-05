@@ -174,14 +174,27 @@ impl Supervisor {
     }
 
     /// Ставит один запрос дисплея в фоновый VGP worker.
-    pub fn request_display(&self, id: &str, width: u16, height: u16, nearest: bool) -> Result<u32, String> {
-        self.sessions.get(id).and_then(|s| s.guest.as_ref()).ok_or("Guest Agent offline")?
+    pub fn request_display(
+        &self,
+        id: &str,
+        width: u16,
+        height: u16,
+        nearest: bool,
+    ) -> Result<u32, String> {
+        self.sessions
+            .get(id)
+            .and_then(|s| s.guest.as_ref())
+            .ok_or("Guest Agent offline")?
             .request_display(width, height, nearest)
     }
 
     /// Читает результат без ожидания Windows.
     pub fn display_status(&self, id: &str, serial: u32) -> Result<serde_json::Value, String> {
-        Ok(self.sessions.get(id).and_then(|s| s.guest.as_ref()).ok_or("Guest Agent offline")?
+        Ok(self
+            .sessions
+            .get(id)
+            .and_then(|s| s.guest.as_ref())
+            .ok_or("Guest Agent offline")?
             .display_status(serial))
     }
 

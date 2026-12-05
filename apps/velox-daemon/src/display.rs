@@ -21,26 +21,49 @@ struct Job {
 
 impl Display {
     /// Заменяет старое задание, привязывая новое к подтверждённой сессии.
-    pub fn queue(&mut self, width: u16, height: u16, nearest: bool, session: u32) -> Result<u32, String> {
+    pub fn queue(
+        &mut self,
+        width: u16,
+        height: u16,
+        nearest: bool,
+        session: u32,
+    ) -> Result<u32, String> {
         let serial = self.serial.checked_add(1).unwrap_or(1);
-        let request = DisplayRequest { serial, width, height, nearest };
+        let request = DisplayRequest {
+            serial,
+            width,
+            height,
+            nearest,
+        };
         if !request.valid() {
             return Err("invalid display dimensions".into());
         }
         self.serial = serial;
-        self.job = Some(Job { request, session, created: Instant::now(), sent: false, result: None });
+        self.job = Some(Job {
+            request,
+            session,
+            created: Instant::now(),
+            sent: false,
+            result: None,
+        });
         Ok(serial)
     }
 
     /// Отменяет ещё не завершённое задание при разрыве соединения.
     pub fn cancel(&mut self) {
-        if let Some(job) = &mut self.job && job.result.is_none() {
+        if let Some(job) = &mut self.job
+            && job.result.is_none()
+        {
             job.result = Some(DisplayResult::failure(job.request.serial, 4));
         }
     }
 
     fn expire(&mut self) {
-        if self.job.as_ref().is_some_and(|job| job.created.elapsed() >= DEADLINE) {
+        if self
+            .job
+            .as_ref()
+            .is_some_and(|job| job.created.elapsed() >= DEADLINE)
+        {
             self.cancel();
         }
     }
@@ -48,7 +71,11 @@ impl Display {
     /// Выдаёт задание один раз только для исходной пользовательской сессии.
     pub fn next(&mut self, session: Option<u32>) -> Option<DisplayRequest> {
         self.expire();
-        if self.job.as_ref().is_some_and(|job| Some(job.session) != session) {
+        if self
+            .job
+            .as_ref()
+            .is_some_and(|job| Some(job.session) != session)
+        {
             self.cancel();
         }
         let job = self.job.as_mut()?;
@@ -62,9 +89,13 @@ impl Display {
     /// Старые или неподтверждённые ответы не меняют новое задание.
     pub fn accept(&mut self, value: DisplayResult) {
         self.expire();
-        if let Some(job) = &mut self.job && job.sent && job.result.is_none()
-            && value.serial == job.request.serial && value.valid()
-            && (job.request.nearest || value.code != 1
+        if let Some(job) = &mut self.job
+            && job.sent
+            && job.result.is_none()
+            && value.serial == job.request.serial
+            && value.valid()
+            && (job.request.nearest
+                || value.code != 1
                 || (job.request.width, job.request.height) == (value.width, value.height))
         {
             job.result = Some(value);
@@ -100,9 +131,19 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(display.next(Some(1)).unwrap().serial, second);
         assert!(display.next(Some(1)).is_none());
-        display.accept(DisplayResult { serial: first, width: 800, height: 600, code: 1 });
+        display.accept(DisplayResult {
+            serial: first,
+            width: 800,
+            height: 600,
+            code: 1,
+        });
         assert_eq!(display.snapshot(second)["status"], "sent");
-        display.accept(DisplayResult { serial: second, width: 800, height: 600, code: 1 });
+        display.accept(DisplayResult {
+            serial: second,
+            width: 800,
+            height: 600,
+            code: 1,
+        });
         assert_eq!(display.snapshot(second)["status"], "sent");
         assert!(display.next(Some(2)).is_none());
         assert_eq!(display.snapshot(second)["status"], "cancelled");

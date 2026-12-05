@@ -13,7 +13,12 @@ pub(super) enum Mode {
 }
 
 pub(super) const PRESETS: [(u16, u16); 6] = [
-    (1280, 800), (1600, 900), (1920, 1080), (2560, 1440), (800, 600), (1024, 768),
+    (1280, 800),
+    (1600, 900),
+    (1920, 1080),
+    (2560, 1440),
+    (800, 600),
+    (1024, 768),
 ];
 
 #[derive(Default)]
@@ -49,7 +54,9 @@ impl Control {
 
     pub fn status(&self, actual: (u16, u16)) -> String {
         match &self.outcome {
-            Some(Ok(size)) if *size == actual => format!(" · display {}×{}: applied", size.0, size.1),
+            Some(Ok(size)) if *size == actual => {
+                format!(" · display {}×{}: applied", size.0, size.1)
+            }
             Some(Ok(size)) => format!(" · display {}×{}: guest ACK, waiting RFB", size.0, size.1),
             Some(Err(error)) => format!(" · display: {error}"),
             None if self.busy => " · display: pending".into(),
@@ -66,15 +73,16 @@ pub(super) async fn request(
     nearest: bool,
 ) -> Result<(u16, u16), String> {
     let vm = id.clone();
-    let serial = cx.background_spawn(async move {
-        crate::ipc::request_display(&vm, target, nearest)
-    }).await?;
+    let serial = cx
+        .background_spawn(async move { crate::ipc::request_display(&vm, target, nearest) })
+        .await?;
     for _ in 0..12 {
         Timer::after(Duration::from_millis(650)).await;
         let vm = id.clone();
-        if let Some(size) = cx.background_spawn(async move {
-            crate::ipc::display_status(&vm, serial)
-        }).await? {
+        if let Some(size) = cx
+            .background_spawn(async move { crate::ipc::display_status(&vm, serial) })
+            .await?
+        {
             return Ok(size);
         }
     }

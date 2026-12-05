@@ -163,7 +163,11 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
         || length > MAX_PAYLOAD
         || !matches!(
             (kind, length),
-            (1 | 3 | 4 | 5 | 9, 0) | (2, 1..=MAX_VERSION) | (6, 5) | (7 | 8, 1..=MAX_PAYLOAD) | (10 | 11, 0 | 9)
+            (1 | 3 | 4 | 5 | 9, 0)
+                | (2, 1..=MAX_VERSION)
+                | (6, 5)
+                | (7 | 8, 1..=MAX_PAYLOAD)
+                | (10 | 11, 0 | 9)
         )
     {
         return Err(invalid());
@@ -219,12 +223,26 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
             let width = u16::from_be_bytes([body[4], body[5]]);
             let height = u16::from_be_bytes([body[6], body[7]]);
             if kind == 10 {
-                let request = DisplayRequest { serial, width, height, nearest: body[8] == 1 };
-                if body[8] > 1 || !request.valid() { return Err(invalid()); }
+                let request = DisplayRequest {
+                    serial,
+                    width,
+                    height,
+                    nearest: body[8] == 1,
+                };
+                if body[8] > 1 || !request.valid() {
+                    return Err(invalid());
+                }
                 Message::DisplayExchange(Some(request))
             } else {
-                let result = DisplayResult { serial, width, height, code: body[8] };
-                if !result.valid() { return Err(invalid()); }
+                let result = DisplayResult {
+                    serial,
+                    width,
+                    height,
+                    code: body[8],
+                };
+                if !result.valid() {
+                    return Err(invalid());
+                }
                 Message::DisplayReply(Some(result))
             }
         }
@@ -297,16 +315,43 @@ mod tests {
     #[test]
     fn display_roundtrip_and_bounds() {
         for message in [
-            Message::DisplayExchange(Some(DisplayRequest { serial: 9, width: 1280, height: 800, nearest: true })),
-            Message::DisplayReply(Some(DisplayResult { serial: 9, width: 1280, height: 800, code: 1 })),
+            Message::DisplayExchange(Some(DisplayRequest {
+                serial: 9,
+                width: 1280,
+                height: 800,
+                nearest: true,
+            })),
+            Message::DisplayReply(Some(DisplayResult {
+                serial: 9,
+                width: 1280,
+                height: 800,
+                code: 1,
+            })),
             Message::DisplayReply(None),
         ] {
-            let frame = Frame { request_id: 1, message };
+            let frame = Frame {
+                request_id: 1,
+                message,
+            };
             let mut data = Vec::new();
             write_frame(&mut data, &frame).unwrap();
             assert_eq!(read_frame(&mut data.as_slice()).unwrap(), frame);
         }
-        assert!(write_frame(&mut Vec::new(), &Frame { request_id: 1, message: Message::DisplayExchange(Some(DisplayRequest { serial: 9, width: 5000, height: 800, nearest: false })) }).is_err());
+        assert!(
+            write_frame(
+                &mut Vec::new(),
+                &Frame {
+                    request_id: 1,
+                    message: Message::DisplayExchange(Some(DisplayRequest {
+                        serial: 9,
+                        width: 5000,
+                        height: 800,
+                        nearest: false
+                    }))
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]

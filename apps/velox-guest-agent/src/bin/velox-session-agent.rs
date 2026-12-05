@@ -15,22 +15,25 @@ fn main() {
         if let Some(clipboard) = clipboard.as_ref() {
             clipboard.pump();
         }
-        let message = match velox_winipc::clipboard_heartbeat(|request| {
-            let Some(incoming) = request else {
-                tracker.reset();
-                return None;
-            };
-            let Some(clipboard) = clipboard.as_ref() else {
-                return None;
-            };
-            if let Some(text) = incoming {
-                if clipboard.write(&text).is_ok() {
-                    tracker.applied(text);
+        let message = match velox_winipc::clipboard_heartbeat(
+            |request| {
+                let Some(incoming) = request else {
+                    tracker.reset();
+                    return None;
+                };
+                let Some(clipboard) = clipboard.as_ref() else {
+                    return None;
+                };
+                if let Some(text) = incoming {
+                    if clipboard.write(&text).is_ok() {
+                        tracker.applied(text);
+                    }
+                    return None;
                 }
-                return None;
-            }
-            clipboard.read().ok().and_then(|text| tracker.observe(text))
-        }, velox_winipc::apply_display) {
+                clipboard.read().ok().and_then(|text| tracker.observe(text))
+            },
+            velox_winipc::apply_display,
+        ) {
             Ok(()) => "Heartbeat exchange completed".to_owned(),
             Err(error) => {
                 tracker.reset();

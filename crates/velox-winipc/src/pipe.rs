@@ -10,7 +10,11 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use velox_protocol::{Frame, Message, display::{DisplayRequest, DisplayResult}, read_frame, write_frame};
+use velox_protocol::{
+    Frame, Message,
+    display::{DisplayRequest, DisplayResult},
+    read_frame, write_frame,
+};
 use windows_sys::Win32::{
     Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree},
     Security::{
@@ -143,9 +147,18 @@ pub fn clipboard_heartbeat(
     )?;
     let request = read_frame(&mut PipeReader::new(pipe.as_raw_handle()))?;
     let Message::DisplayExchange(value) = request.message else {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid display request"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid display request",
+        ));
     };
-    write_frame(&mut pipe, &Frame { request_id: request.request_id, message: Message::DisplayReply(value.map(display)) })?;
+    write_frame(
+        &mut pipe,
+        &Frame {
+            request_id: request.request_id,
+            message: Message::DisplayReply(value.map(display)),
+        },
+    )?;
     thread::sleep(Duration::from_millis(200));
     Ok(())
 }
@@ -272,7 +285,11 @@ impl Monitor {
             state.display_pending = Some((id, Instant::now(), value));
             state.display_result = None;
         }
-        state.display_result.take().filter(|(sid, _)| *sid == id).map(|(_, value)| value)
+        state
+            .display_result
+            .take()
+            .filter(|(sid, _)| *sid == id)
+            .map(|(_, value)| value)
     }
 
     /// None означает отказ сервера; Some(None) — ожидание интерактивного клиента.
@@ -462,21 +479,34 @@ impl Server {
         if byte[0] == DISPLAY_HEARTBEAT {
             // SAFETY: функция не принимает указатели.
             let active = unsafe { WTSGetActiveConsoleSessionId() };
-            let request = state.lock().unwrap_or_else(|e| e.into_inner())
-                .display_pending.take()
+            let request = state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .display_pending
+                .take()
                 .filter(|(id, at, _)| *id == session && session == active && at.elapsed() < LEASE)
                 .map(|(_, _, value)| value);
-            let result = write_frame(&mut &self.0, &Frame {
-                request_id: 2,
-                message: Message::DisplayExchange(request),
-            }).and_then(|_| read_frame(&mut PipeReader::new(raw)));
+            let result = write_frame(
+                &mut &self.0,
+                &Frame {
+                    request_id: 2,
+                    message: Message::DisplayExchange(request),
+                },
+            )
+            .and_then(|_| read_frame(&mut PipeReader::new(raw)));
             if let Some(request) = request {
                 let value = match result {
-                    Ok(Frame { request_id: 2, message: Message::DisplayReply(Some(value)) }) if value.serial == request.serial => value,
+                    Ok(Frame {
+                        request_id: 2,
+                        message: Message::DisplayReply(Some(value)),
+                    }) if value.serial == request.serial => value,
                     _ => DisplayResult::failure(request.serial, 3),
                 };
                 update(state, |s| s.display_result = Some((session, value)));
-                report(&format!("Display request {}; result {} ({}x{})", value.serial, value.code, value.width, value.height));
+                report(&format!(
+                    "Display request {}; result {} ({}x{})",
+                    value.serial, value.code, value.width, value.height
+                ));
                 return;
             }
         }
