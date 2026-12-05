@@ -343,8 +343,22 @@ fn sync_modifiers(
 /// Не допускает дублирования Shift/Control при отдельном событии модификатора.
 fn keyboard_events(current: &mut Modifiers, stroke: &Keystroke, down: bool) -> Vec<Input> {
     let mut out = Vec::new();
+    // Отдельное KeyUp для Shift/Control иногда содержит *старое*
+    // состояние модификатора. Исправляем его, иначе клавиша залипнет в госте.
+    let mut target = stroke.modifiers;
+    match stroke.key.as_str() {
+        "shift" | "shiftleft" | "shift-left" | "leftshift"
+        | "shiftright" | "shift-right" | "rightshift" => target.shift = down,
+        "control" | "ctrl" | "controlleft" | "control-left" | "leftcontrol"
+        | "controlright" | "control-right" | "rightcontrol" => target.control = down,
+        "alt" | "altleft" | "alt-left" | "leftalt"
+        | "altright" | "alt-right" | "rightalt" | "altgraph" | "altgr" => target.alt = down,
+        "super" | "meta" | "win" | "superleft" | "super-left" | "metaleft"
+        | "superright" | "super-right" | "metaright" => target.platform = down,
+        _ => {}
+    }
     if down {
-        sync_modifiers(current, stroke.modifiers, &mut out);
+        sync_modifiers(current, target, &mut out);
     }
     if !modifier_key(stroke.key.as_str()) {
         // key_char учитывает раскладку, но при горячих клавишах нужна
@@ -359,7 +373,7 @@ fn keyboard_events(current: &mut Modifiers, stroke: &Keystroke, down: bool) -> V
         }
     }
     if !down {
-        sync_modifiers(current, stroke.modifiers, &mut out);
+        sync_modifiers(current, target, &mut out);
     }
     out
 }
@@ -766,6 +780,19 @@ mod tests {
             Input::Key { keysym: 0xffc7, down: false },
             Input::Key { keysym: 0xffe1, down: false },
         ]));
+    }
+
+    #[test]
+    fn shift_releases_even_if_gpui_reports_stale_modifier_state() {
+        let mut current = Modifiers::none();
+        let pressed = Keystroke {
+            key: "shift".into(), key_char: None, modifiers: Modifiers::shift(),
+        };
+        let down = keyboard_events(&mut current, &pressed, true);
+        let up = keyboard_events(&mut current, &pressed, false);
+        assert!(matches!(down.as_slice(), [Input::Key { keysym: 0xffe1, down: true }]));
+        assert!(matches!(up.as_slice(), [Input::Key { keysym: 0xffe1, down: false }]));
+        assert_eq!(current, Modifiers::none());
     }
 
     #[test]
