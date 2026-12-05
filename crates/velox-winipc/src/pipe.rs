@@ -558,7 +558,9 @@ impl Server {
                     message: Message::LayoutSetAck(confirmed),
                 }) => {
                     if let Some(target) = target {
-                        report(&format!("Layout target {target:016X}; confirmed={confirmed}"));
+                        report(&format!(
+                            "Layout target {target:016X}; confirmed={confirmed}"
+                        ));
                     }
                 }
                 _ => {

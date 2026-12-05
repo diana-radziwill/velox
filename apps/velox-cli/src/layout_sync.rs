@@ -1,7 +1,11 @@
 //! Явная синхронизация одной выбранной XKB-клавиатуры и Windows.
 //! Не запускает команды гостя на хосте и не меняет другие устройства.
 use serde_json::{Value, json};
-use std::{process::Command, thread, time::{Duration, Instant}};
+use std::{
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layout {
@@ -169,7 +173,11 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> 
 /// Прямой запрос для изоляции Windows от XKB.
 pub(super) fn direct(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let id = args.next().ok_or("missing VM id")?;
-    let target = args.next().as_deref().and_then(Layout::parse).ok_or("expected us or ru")?;
+    let target = args
+        .next()
+        .as_deref()
+        .and_then(Layout::parse)
+        .ok_or("expected us or ru")?;
     if args.next().is_some() {
         return Err("usage: vm-layout-set <id> <us|ru>".into());
     }
@@ -179,16 +187,24 @@ pub(super) fn direct(mut args: impl Iterator<Item = String>) -> Result<(), Strin
 
 /// Подтверждает HKL по свежему наблюдению, а не по факту постановки в очередь.
 fn set_guest(id: &str, target: Layout, guest: &Value) -> Result<(), String> {
-    let active = guest["active_hkl"].as_str().ok_or("Windows layout snapshot unavailable")?;
+    let active = guest["active_hkl"]
+        .as_str()
+        .ok_or("Windows layout snapshot unavailable")?;
     if Layout::from_hkl(active) == Some(target) {
         println!("Windows already matches {target:?}");
         return Ok(());
     }
-    let loaded = guest["loaded_hkl"].as_array().ok_or("Windows layouts unavailable")?;
-    if !loaded.iter().any(|v| v.as_str().and_then(Layout::from_hkl) == Some(target)) {
+    let loaded = guest["loaded_hkl"]
+        .as_array()
+        .ok_or("Windows layouts unavailable")?;
+    if !loaded
+        .iter()
+        .any(|v| v.as_str().and_then(Layout::from_hkl) == Some(target))
+    {
         return Err("matching Windows layout not loaded".into());
     }
-    let result = super::daemon_request(json!({"command": "vm-layout-set", "id": id, "hkl": target.hkl()}))?;
+    let result =
+        super::daemon_request(json!({"command": "vm-layout-set", "id": id, "hkl": target.hkl()}))?;
     if result["status"] != "queued" {
         return Err("layout request not queued".into());
     }
@@ -200,12 +216,18 @@ fn set_guest(id: &str, target: Layout, guest: &Value) -> Result<(), String> {
         let reply = super::daemon_request(json!({"command": "vm-guest-status", "id": id}))?;
         let guest = &reply["guest"];
         last = json!({"layout": guest["layout"], "delivery": guest["layout_delivery"]});
-        if guest["layout"]["active_hkl"].as_str().and_then(Layout::from_hkl) == Some(target) {
+        if guest["layout"]["active_hkl"]
+            .as_str()
+            .and_then(Layout::from_hkl)
+            == Some(target)
+        {
             println!("Windows layout {target:?}: confirmed");
             return Ok(());
         }
     }
-    Err(format!("Windows layout {target:?} not confirmed; last observation: {last}"))
+    Err(format!(
+        "Windows layout {target:?} not confirmed; last observation: {last}"
+    ))
 }
 
 #[cfg(test)]

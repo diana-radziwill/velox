@@ -132,7 +132,10 @@ pub(super) fn request(target: u64) -> bool {
     let confirmed = matches!(&result, Ok(message) if message.starts_with("confirmed"));
     report(
         "VeloxLayout-request.txt",
-        &format!("Target: {target:016X}\nResult: {}", result.unwrap_or_else(|e| e)),
+        &format!(
+            "Target: {target:016X}\nResult: {}",
+            result.unwrap_or_else(|e| e)
+        ),
     );
     confirmed
 }
