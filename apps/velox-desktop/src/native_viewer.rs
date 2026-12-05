@@ -376,6 +376,78 @@ impl NativeViewer {
     }
 }
 
+/// Физическое имя не должно меняться из-за удерживаемого Shift.
+fn physical_key_name(name: &str) -> String {
+    let name = match name {
+        "!" => "1", "@" => "2", "#" => "3", "$" => "4",
+        "%" => "5", "^" => "6", "&" => "7", "*" => "8",
+        "(" => "9", ")" => "0", "_" => "-", "+" => "=",
+        "{" => "[", "}" => "]", "|" => "backslash", ":" => ";",
+        "\"" => "apostrophe", "<" => ",", ">" => ".", "?" => "/",
+        "~" => "grave",
+        _ => name,
+    };
+    name.to_ascii_lowercase()
+}
+
+/// Модификаторы идентифицируются X11 keysym, а не текстом раскладки.
+fn is_modifier_keysym(keysym: u32) -> bool {
+    matches!(keysym, 0xffe1..=0xffe4 | 0xffe7..=0xffec)
+}
+
+/// XT make codes Set 1. Windows интерпретирует их в своей раскладке.
+/// 0x80 | код обозначает E0-префикс в RFB extension.
+fn xt_scancode(key: &str, keysym: u32) -> Option<u32> {
+    let code = match keysym {
+        0xffe1 => 0x2a, 0xffe2 => 0x36,
+        0xffe3 => 0x1d, 0xffe4 => 0x9d,
+        0xffe9 => 0x38, 0xffea => 0xb8,
+        0xffeb => 0xdb, 0xffec => 0xdc,
+        0xff09 => 0x0f, 0xff0d => 0x1c, 0xff1b => 0x01,
+        0xff08 => 0x0e, 0xffff => 0xd3,
+        0xff51 => 0xcb, 0xff52 => 0xc8, 0xff53 => 0xcd, 0xff54 => 0xd0,
+        0xff50 => 0xc7, 0xff57 => 0xcf, 0xff55 => 0xc9, 0xff56 => 0xd1,
+        0xff63 => 0xd2, 0xffe5 => 0x3a,
+        _ => 0,
+    };
+    if code != 0 { return Some(code); }
+    let key = physical_key_name(key);
+    Some(match key.as_str() {
+        "escape" | "esc" => 0x01,
+        "1" => 0x02, "2" => 0x03, "3" => 0x04, "4" => 0x05,
+        "5" => 0x06, "6" => 0x07, "7" => 0x08, "8" => 0x09,
+        "9" => 0x0a, "0" => 0x0b, "-" => 0x0c, "=" => 0x0d,
+        "backspace" => 0x0e, "tab" => 0x0f,
+        "q" => 0x10, "w" => 0x11, "e" => 0x12, "r" => 0x13,
+        "t" => 0x14, "y" => 0x15, "u" => 0x16, "i" => 0x17,
+        "o" => 0x18, "p" => 0x19, "[" => 0x1a, "]" => 0x1b,
+        "enter" | "return" => 0x1c,
+        "a" => 0x1e, "s" => 0x1f, "d" => 0x20, "f" => 0x21,
+        "g" => 0x22, "h" => 0x23, "j" => 0x24, "k" => 0x25,
+        "l" => 0x26, ";" => 0x27, "'" | "apostrophe" => 0x28,
+        "grave" => 0x29, "backslash" => 0x2b,
+        "z" => 0x2c, "x" => 0x2d, "c" => 0x2e,
+        "v" => 0x2f, "b" => 0x30, "n" => 0x31, "m" => 0x32,
+        "," => 0x33, "." => 0x34, "/" => 0x35,
+        "space" | " " => 0x39,
+        "f1" => 0x3b, "f2" => 0x3c, "f3" => 0x3d, "f4" => 0x3e,
+        "f5" => 0x3f, "f6" => 0x40, "f7" => 0x41, "f8" => 0x42,
+        "f9" => 0x43, "f10" => 0x44, "f11" => 0x57, "f12" => 0x58,
+        "shift" | "shiftleft" | "shift-left" | "leftshift" => 0x2a,
+        "shiftright" | "shift-right" | "rightshift" => 0x36,
+        "control" | "ctrl" | "controlleft" | "control-left" | "leftcontrol" => 0x1d,
+        "controlright" | "control-right" | "rightcontrol" => 0x9d,
+        "alt" | "altleft" | "alt-left" | "leftalt" => 0x38,
+        "altgr" | "altright" | "alt-right" | "rightalt" => 0xb8,
+        "super" | "meta" | "win" | "superleft" | "super-left" | "metaleft" => 0xdb,
+        "superright" | "super-right" | "metaright" => 0xdc,
+        "up" => 0xc8, "down" => 0xd0, "left" => 0xcb, "right" => 0xcd,
+        "home" => 0xc7, "end" => 0xcf, "pageup" => 0xc9, "pagedown" => 0xd1,
+        "delete" => 0xd3, "insert" => 0xd2,
+        _ => return None,
+    })
+}
+
 /// Распознаёт клавиши-модификаторы независимо от раскладки GPUI.
 fn modifier_key(name: &str) -> bool {
     matches!(
@@ -998,6 +1070,28 @@ mod tests {
                 },
             ]
         ));
+    }
+
+    #[test]
+    fn xt_scancodes_remain_stable_for_shifted_numbers_and_punctuation() {
+        for (shifted, base, scan) in [
+            ("!", "1", 0x02), ("@", "2", 0x03), ("#", "3", 0x04),
+            ("$", "4", 0x05), ("%", "5", 0x06), ("^", "6", 0x07),
+            ("&", "7", 0x08), ("*", "8", 0x09), ("(", "9", 0x0a),
+            (")", "0", 0x0b), ("?", "/", 0x35), (":", ";", 0x27)
+        ] {
+            assert_eq!(physical_key_name(shifted), base);
+            assert_eq!(xt_scancode(shifted, 0), Some(scan));
+        }
+    }
+
+    #[test]
+    fn physical_modifier_and_alt_tab_scancodes() {
+        assert_eq!(xt_scancode("", 0xffe1), Some(0x2a));
+        assert_eq!(xt_scancode("", 0xffe9), Some(0x38));
+        assert_eq!(xt_scancode("", 0xff09), Some(0x0f));
+        assert_eq!(xt_scancode("", 0xffeb), Some(0xdb));
+        assert_eq!(xt_scancode("", 0xffea), Some(0xb8));
     }
 
     #[test]
