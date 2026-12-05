@@ -994,6 +994,7 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 app_id: Some("velox-desktop".into()),
+                window_min_size: Some(size(px(760.), px(480.))),
                 ..Default::default()
             },
             |_, cx| cx.new(Desktop::new),

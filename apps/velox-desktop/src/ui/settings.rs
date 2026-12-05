@@ -232,7 +232,7 @@ impl Desktop {
                                     if path.is_empty() { "none".into() } else { path },
                                 ))
                                 .child(button(
-                                    ("choose", id),
+                                    id,
                                     "choose file...",
                                     TEXT,
                                     enabled,

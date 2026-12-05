@@ -383,7 +383,8 @@ impl Desktop {
 
     /// Снимает захват и освобождает GPU при уходе из Viewer.
     fn reconcile_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let keep = self.embedded.as_ref().is_some_and(|(id, _)| {
+        let keep = self.embedded.as_ref().is_some_and(|(id, viewer)| {
+            !viewer.read(cx).is_disconnected() &&
             self.page == Page::Viewer
                 && self.selected.as_ref() == Some(id)
                 && self
@@ -393,6 +394,10 @@ impl Desktop {
         });
         if !keep && let Some((_, viewer)) = self.embedded.take() {
             viewer.update(cx, |viewer, _| viewer.close_embedded(window));
+            if self.page == Page::Viewer {
+                self.page = Page::Overview;
+                self.message = "Viewer отключён. Для повторного подключения нажми viewer.".into();
+            }
         }
     }
 }

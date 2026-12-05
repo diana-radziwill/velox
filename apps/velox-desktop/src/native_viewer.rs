@@ -270,8 +270,15 @@ impl NativeViewer {
 
     /// Обрабатывает движение над всем главным окном, включая toolbar/sidebar.
     pub(crate) fn parent_pointer(&mut self, x: f32, y: f32, window: &Window) {
-        self.update_hover(x, y);
-        self.refresh_keyboard(window);
+        if self.guest_hovered && self.guest_position(x, y).is_none() {
+            self.release_guest_input();
+            self.refresh_keyboard(window);
+        }
+    }
+
+    /// Соединение больше не принимает кадры или ввод.
+    pub(crate) fn is_disconnected(&self) -> bool {
+        self.disconnected
     }
 
     /// Освобождает захват и GPU-ресурсы перед сменой рабочей области.
@@ -939,6 +946,9 @@ impl Render for NativeViewer {
         let guest_hovered = self.guest_hovered;
         div()
             .size_full()
+            .when(embedded, |panel| {
+                panel.w(px(width)).h(px(height)).flex_shrink_0().min_h(px(0.)).min_w(px(0.))
+            })
             .bg(rgb(0x181818))
             .flex()
             .flex_col()
