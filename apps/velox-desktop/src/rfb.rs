@@ -649,7 +649,9 @@ mod tests {
         peer.read_exact(&mut bytes).unwrap();
         assert_eq!(
             bytes,
-            [255, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 30, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30]
+            [
+                255, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 30, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30
+            ]
         );
         assert_eq!(stats.down.load(Ordering::Relaxed), 1);
         assert_eq!(stats.up.load(Ordering::Relaxed), 1);
