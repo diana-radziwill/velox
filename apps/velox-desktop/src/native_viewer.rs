@@ -314,31 +314,30 @@ impl NativeViewer {
         });
     }
 
-    /// Синхронизирует модификаторы перед клавишей и освобождает после неё.
-    ///
-    /// GPUI может не присылать отдельный KeyDown для Shift/Control, но
-    /// передаёт их состояние в каждом Keystroke. Поэтому состояние
-    /// создаём явно, в том числе для Shift+F10 и Ctrl+Alt+Del.
+    /// Передаёт физическую клавишу Windows вместе с XT scancode.
     fn key_event(&mut self, stroke: &Keystroke, down: bool) {
-        let events = keyboard_events(&mut self.sent_modifiers, stroke, down);
-        let physical_name = physical_key_name(&stroke.key);
-        for event in events {
-            if let Input::Key { keysym, down } = event {
-                if modifier_key(&stroke.key) || is_modifier_keysym(keysym) {
-                    self.transport
-                        .send_key(keysym, xt_scancode("", keysym), down);
+        let name = physical_key_name(&stroke.key);
+        let mut events = keyboard_events(&mut self.sent_modifiers, stroke, down);
+        for event in events.drain(..) {
+            if let Input::Key { keysym, down: event_down } = event {
+                if is_modifier_keysym(keysym) {
+                    self.transport.send_key(keysym, xt_scancode("", keysym), event_down);
+                    continue;
+                }
+                let code = xt_scancode(&name, keysym);
+                if event_down {
+                    if let Some((old_symbol, old_code)) =
+                        self.pressed_keys.insert(name.clone(), (keysym, code))
+                    {
+                        self.transport.send_key(old_symbol, old_code, false);
+                    }
+                    self.transport.send_key(keysym, code, true);
                 } else {
-                    let (symbol, code) = if down {
-                        let code = xt_scancode(&physical_name, keysym);
-                        self.pressed_keys
-                            .insert(physical_name.clone(), (keysym, code));
-                        (keysym, code)
-                    } else {
-                        self.pressed_keys
-                            .remove(&physical_name)
-                            .unwrap_or((keysym, xt_scancode(&physical_name, keysym)))
-                    };
-                    self.transport.send_key(symbol, code, down);
+                    let (symbol, code) = self
+                        .pressed_keys
+                        .remove(&name)
+                        .unwrap_or((keysym, code));
+                    self.transport.send_key(symbol, code, false);
                 }
             }
         }
@@ -633,14 +632,11 @@ fn keyboard_events(current: &mut Modifiers, stroke: &Keystroke, down: bool) -> V
     if !modifier_key(stroke.key.as_str()) {
         // key_char учитывает раскладку, но при горячих клавишах нужна
         // физическая клавиша, иначе Ctrl+C может отправить Unicode-символ.
-        let name = if stroke.modifiers.control
-            || stroke.modifiers.alt
-            || stroke.modifiers.platform
-            || (stroke.modifiers.shift && stroke.key.len() == 1 && stroke.key.is_ascii())
-        {
-            // Отправляем физическую «2» и отдельно Shift. Посылка готового
-            // символа «@» при уже зажатом Shift дублировала модификацию.
-            stroke.key.as_str()
+        // Не используем готовый Unicode: Windows применяет свою раскладку
+        // к физическому XT scancode. Особенно важно для Shift+цифры.
+        let name = physical_key_name(&stroke.key);
+        let name = if xt_scancode(&name, 0).is_some() {
+            name.as_str()
         } else {
             stroke.key_char.as_deref().unwrap_or(&stroke.key)
         };
@@ -864,14 +860,16 @@ impl Render for NativeViewer {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, _| {
+            .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, cx| {
                 if viewer.guest_hovered && window.is_window_active() {
                     viewer.key_event(&event.keystroke, true);
+                    cx.stop_propagation();
                 }
             }))
-            .on_key_up(cx.listener(|viewer, event: &KeyUpEvent, window, _| {
+            .on_key_up(cx.listener(|viewer, event: &KeyUpEvent, window, cx| {
                 if viewer.guest_hovered && window.is_window_active() {
                     viewer.key_event(&event.keystroke, false);
+                    cx.stop_propagation();
                 }
             }))
             .child(
@@ -1371,4 +1369,37 @@ mod tests {
         assert_eq!(keysym("numpadenter"), Some(0xff8d));
         assert_eq!(keysym("insert"), Some(0xff63));
     }
+    #[test]
+    fn shifted_ascii_uses_base_keysym_even_with_precomposed_character() {
+        let mut current = Modifiers::none();
+        let stroke = Keystroke {
+            key: "2".into(),
+            key_char: Some("@".into()),
+            modifiers: Modifiers::shift(),
+        };
+        let events = keyboard_events(&mut current, &stroke, true);
+        assert!(matches!(
+            events.as_slice(),
+            [
+                Input::Key { keysym: 0xffe1, down: true },
+                Input::Key { keysym: 0x32, down: true }
+            ]
+        ));
+    }
+
+    #[test]
+    fn shifted_punctuation_uses_original_physical_key() {
+        let mut current = Modifiers::none();
+        let stroke = Keystroke {
+            key: "!".into(),
+            key_char: Some("!".into()),
+            modifiers: Modifiers::shift(),
+        };
+        let events = keyboard_events(&mut current, &stroke, true);
+        assert!(matches!(
+            events.last(),
+            Some(Input::Key { keysym: 0x31, down: true })
+        ));
+    }
+
 }
