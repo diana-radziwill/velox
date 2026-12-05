@@ -50,13 +50,16 @@ Get-Service VeloxGuestAgent
 Get-CimInstance Win32_Service -Filter "Name='VeloxGuestAgent'" | Select-Object Name, StartName, State, StartMode
 ```
 
-Служба работает под LocalService, запускает собственный VGP worker и
+Транспортная служба работает под LocalSystem, запускает собственный VGP worker и
 автоматически стартует с Windows. Обработка Stop не зависит от блокирующего
 VirtIO чтения: SCM supervisor завершает и ожидает дочерний процесс. Сам worker
 повторяет открытие порта каждые две секунды после ошибки. Версия VGP не менялась.
 Статус Running означает, что SCM запустил службу, а не что VGP подключён.
-Проверяйте connected в Velox Desktop или CLI. Если порт недоступен LocalService,
-не расширяйте ACL и не переключайте службу на LocalSystem без диагностики.
+Проверяйте connected в Velox Desktop или CLI. LocalService возвращал
+ERROR_ACCESS_DENIED (5) на Windows 11; новый установщик переводит только
+транспортную службу на LocalSystem. ACL драйвера не изменяется. Каталог
+установки защищён для SYSTEM и Administrators. Не запускайте второй агент
+одновременно. Подключение после изменения требуется подтвердить.
 
 ```powershell
 Stop-Service VeloxGuestAgent
@@ -100,7 +103,7 @@ Secure Boot и обе UEFI NVRAM сохраняются. ISO меняется т
 подтвердите UAC. Для проверки запустите `Diagnostics.cmd`: он показывает
 учётную запись службы, PID процессов и последний результат открытия VirtIO
 или VGP handshake, включая ошибку Windows. Снимок состояния перезаписывается
-в профиле LocalService, не содержит содержимого протокола и не растёт со
+в защищённом каталоге Program Files, не содержит содержимого протокола и не растёт со
 временем. Старый снимок после остановки службы не подтверждает подключение.
 Права службы не меняются автоматически. Если в госте нет общего буфера обмена,
 ввод команд PowerShell вручную не требуется.

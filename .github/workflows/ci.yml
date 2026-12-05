@@ -52,6 +52,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-gnu
+      - name: Validate Guest Tools PowerShell syntax
+        shell: pwsh
+        run: |
+          Get-ChildItem apps/velox-guest-agent/*.ps1 | ForEach-Object {
+            $tokens = $null; $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) { throw ($errors | Out-String) }
+          }
       - name: Install Windows cross linker
         run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 xorriso
       - run: cargo build --locked --release -p velox-guest-agent --target x86_64-pc-windows-gnu

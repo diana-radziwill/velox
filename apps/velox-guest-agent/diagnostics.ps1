@@ -5,10 +5,10 @@ Get-CimInstance Win32_Service -Filter "Name='VeloxGuestAgent'" |
     Format-List Name, State, StartName, ProcessId, ExitCode
 Get-CimInstance Win32_Process -Filter "Name='velox-guest-agent.exe'" |
     Format-Table ProcessId, ParentProcessId, SessionId, CommandLine -AutoSize -Wrap
-$path = Join-Path $env:SystemRoot 'ServiceProfiles\LocalService\AppData\Local\VeloxGuestAgent-status.txt'
+$path = Join-Path $env:ProgramFiles 'Velox Guest Tools\worker-status.txt'
 Write-Host '=== LAST VGP WORKER STATUS ==='
 if (Test-Path -LiteralPath $path) {
-    Get-Content -LiteralPath $path
+    Get-Content -LiteralPath $path -Encoding UTF8
     Write-Host ('Updated: ' + (Get-Item -LiteralPath $path).LastWriteTime)
 } else {
     Write-Host 'No status file. Install/update Guest Tools first, then check worker processes.'

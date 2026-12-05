@@ -6,12 +6,8 @@ const DEVICE: &str = r"\\.\Global\org.velox.guest_agent.0";
 
 /// Снимок последнего состояния вместо бесконечно растущего лога.
 fn status_path() -> Option<PathBuf> {
-    let root = std::env::var_os("SystemRoot")?;
-    Some(
-        PathBuf::from(root)
-            .join(r"ServiceProfiles\LocalService\AppData\Local")
-            .join("VeloxGuestAgent-status.txt"),
-    )
+    let executable = std::env::current_exe().ok()?;
+    Some(executable.parent()?.join("worker-status.txt"))
 }
 
 /// Диагностика не содержит данных VGP, только состояние и ошибки ОС.
@@ -38,7 +34,14 @@ pub fn run(worker: bool) -> ! {
                     report(worker, &format!("VGP connection closed: {error}"));
                 }
             }
-            Err(error) => report(worker, &format!("VirtIO port unavailable: {error}")),
+            Err(error) => {
+                let message = if error.raw_os_error() == Some(5) {
+                    "VirtIO port unavailable: ACCESS_DENIED (os error 5)".to_owned()
+                } else {
+                    format!("VirtIO port unavailable: {error}")
+                };
+                report(worker, &message);
+            }
         }
         thread::sleep(Duration::from_secs(2));
     }
