@@ -42,7 +42,7 @@ impl WaylandKeyboard {
     /// Подключается к существующему wl_display, не забирая его у GPUI.
     pub(super) fn new(window: &Window) -> Result<Self, String> {
         let display = window.display_handle().map_err(|error| error.to_string())?;
-        let handle = window.window_handle().map_err(|error| error.to_string())?;
+        let handle = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
         let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(handle)) =
             (display.as_raw(), handle.as_raw())
         else {
