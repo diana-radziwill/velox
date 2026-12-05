@@ -59,7 +59,12 @@ mod tests {
     #[test]
     fn only_confirmed_capture_is_green() {
         assert_eq!(presentation(CaptureState::Captured).1, GREEN);
-        for state in [CaptureState::Free, CaptureState::Pending, CaptureState::Limited, CaptureState::Error] {
+        for state in [
+            CaptureState::Free,
+            CaptureState::Pending,
+            CaptureState::Limited,
+            CaptureState::Error,
+        ] {
             assert_ne!(presentation(state).1, GREEN);
         }
     }

@@ -411,7 +411,9 @@ impl Render for Desktop {
         if let Some(view) = &embedded {
             view.update(cx, |viewer, cx| viewer.set_region(region, cx));
         }
-        let capture_indicator = embedded.as_ref().map(|viewer| viewer.read(cx).capture_indicator());
+        let capture_indicator = embedded
+            .as_ref()
+            .map(|viewer| viewer.read(cx).capture_indicator());
         let page = self.page;
         let busy = self.action_busy;
         let can_view = vm
@@ -575,10 +577,12 @@ impl Render for Desktop {
                     .text_color(rgb(MUTED))
                     .overflow_hidden()
                     .gap_3()
-                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(
-                        self.active_operation
-                            .as_ref()
-                            .map_or_else(|| self.message.clone(), |op| format!("{op}…")),
+                    .child(
+                        div().flex_1().min_w(px(0.)).overflow_hidden().child(
+                            self.active_operation
+                                .as_ref()
+                                .map_or_else(|| self.message.clone(), |op| format!("{op}…")),
+                        ),
                     )
                     .when_some(capture_indicator, |bar, indicator| bar.child(indicator)),
             )

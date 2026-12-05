@@ -293,7 +293,13 @@ impl NativeViewer {
     }
 
     /// Обрабатывает движение над всем главным окном, включая toolbar/sidebar.
-    pub(crate) fn parent_pointer(&mut self, x: f32, y: f32, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn parent_pointer(
+        &mut self,
+        x: f32,
+        y: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.guest_hovered && self.guest_position(x, y).is_none() {
             self.release_guest_input();
             self.refresh_keyboard(window);
@@ -1041,7 +1047,15 @@ impl Render for NativeViewer {
                             .text_color(rgb(0xe9eff9))
                             .child(format!("Velox Viewer — {title}")),
                     )
-                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_size(px(11.)).text_color(rgb(0x9aa9bd)).child(status)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .text_size(px(11.))
+                            .text_color(rgb(0x9aa9bd))
+                            .child(status),
+                    ),
             )
             .child(
                 div()
@@ -1195,7 +1209,10 @@ mod tests {
         let viewport = Viewport::from_region(250.0, 94.0, 800.0, 562.0, 26.0);
         assert_eq!((viewport.left, viewport.top), (250.0, 120.0));
         assert_eq!((viewport.width, viewport.height), (800.0, 536.0));
-        assert_eq!(viewport.guest_position(650.0, 655.0, 800, 536), Some((400, 535)));
+        assert_eq!(
+            viewport.guest_position(650.0, 655.0, 800, 536),
+            Some((400, 535))
+        );
         assert_eq!(viewport.guest_position(650.0, 656.0, 800, 536), None);
     }
 
