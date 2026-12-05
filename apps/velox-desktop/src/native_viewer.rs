@@ -340,6 +340,8 @@ impl NativeViewer {
     fn request_display(&mut self, target: (u16, u16), cx: &mut Context<Self>) {
         self.display.busy = true;
         self.display.outcome = None;
+        self.display.requested = Some(target);
+        self.display.before = Some((self.width, self.height));
         let epoch = self.display.epoch;
         let nearest = self.display.mode == Mode::Dynamic;
         let id = self.title.clone();

@@ -37,6 +37,17 @@ if (Test-Path -LiteralPath $clientStatus) {
 } else {
     Write-Host 'No client status in this user profile'
 }
+Write-Host '=== DISPLAY ADAPTER ==='
+Get-CimInstance Win32_VideoController |
+    Format-List Name, DriverVersion, CurrentHorizontalResolution, CurrentVerticalResolution
+Write-Host '=== LAST DISPLAY REQUEST ==='
+$displayStatus = Join-Path $env:LOCALAPPDATA 'VeloxDisplay-status.txt'
+if (Test-Path -LiteralPath $displayStatus) {
+    Get-Content -LiteralPath $displayStatus -Encoding UTF8
+    Write-Host ('Updated: ' + (Get-Item -LiteralPath $displayStatus).LastWriteTime)
+} else {
+    Write-Host 'No display request reached this user profile yet'
+}
 Write-Host '=== VIRTIO SERIAL DRIVER ==='
 Get-CimInstance Win32_SystemDriver -Filter "Name='VirtioSerial'" |
     Format-List Name, State, Status

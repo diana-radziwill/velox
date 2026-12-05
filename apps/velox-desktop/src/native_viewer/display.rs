@@ -28,6 +28,8 @@ pub(super) struct Control {
     pub epoch: u64,
     pub busy: bool,
     pub outcome: Option<Result<(u16, u16), String>>,
+    pub requested: Option<(u16, u16)>,
+    pub before: Option<(u16, u16)>,
 }
 
 impl Control {
@@ -38,6 +40,8 @@ impl Control {
         self.mode = mode;
         self.epoch = self.epoch.wrapping_add(1);
         self.outcome = None;
+        self.requested = None;
+        self.before = None;
     }
 
     pub fn fixed_size(&self) -> (u16, u16) {
@@ -53,13 +57,17 @@ impl Control {
     }
 
     pub fn status(&self, actual: (u16, u16)) -> String {
+        let target = self.requested.map_or_else(String::new, |(w,h)| format!(" {w}×{h}"));
         match &self.outcome {
+            Some(Ok(size)) if *size == actual && self.before == Some(*size) && self.requested != Some(*size) => {
+                format!(" · display{target}: unchanged, nearest {}×{}", size.0, size.1)
+            }
             Some(Ok(size)) if *size == actual => {
                 format!(" · display {}×{}: applied", size.0, size.1)
             }
             Some(Ok(size)) => format!(" · display {}×{}: guest ACK, waiting RFB", size.0, size.1),
-            Some(Err(error)) => format!(" · display: {error}"),
-            None if self.busy => " · display: pending".into(),
+            Some(Err(error)) => format!(" · display{target}: {error}"),
+            None if self.busy => format!(" · display{target}: pending"),
             None => String::new(),
         }
     }
@@ -92,6 +100,17 @@ pub(super) async fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unchanged_nearest_is_not_a_resize() {
+        let control = Control {
+            requested: Some((1434, 638)),
+            before: Some((1280, 800)),
+            outcome: Some(Ok((1280, 800))),
+            ..Control::default()
+        };
+        assert!(control.status((1280, 800)).contains("unchanged"));
+    }
+
     #[test]
     fn fit_and_pixel_do_not_request_guest_modes() {
         let mut control = Control::default();
