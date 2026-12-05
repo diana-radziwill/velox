@@ -1007,8 +1007,9 @@ impl Render for NativeViewer {
         self.sync_capture_indicator(cx);
         let image = self.image.clone();
         let title = self.title.clone();
+        let (key_down, key_up, key_errors) = self.transport.keyboard_writes();
         let status = format!(
-            "XT:{} · {} · колесо {}/{} · {}",
+            "XT:{} · {} · TX {key_down}/{key_up} err {key_errors} · колесо {}/{} · {}",
             if self.transport.extended_keyboard_enabled() {
                 "да"
             } else {

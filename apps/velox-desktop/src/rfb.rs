@@ -83,6 +83,28 @@ pub enum ResizeStatus {
     Applied(u16, u16),
 }
 
+/// Счётчики успешных записей в сокет, без хранения содержимого ввода.
+#[derive(Default)]
+struct KeyboardWrites {
+    down: AtomicU64,
+    up: AtomicU64,
+    errors: AtomicU64,
+}
+
+impl KeyboardWrites {
+    /// Фиксирует только результат записи, не код клавиши.
+    fn record(&self, down: bool, result: &io::Result<()>) {
+        let counter = if result.is_err() {
+            &self.errors
+        } else if down {
+            &self.down
+        } else {
+            &self.up
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// Подключение с управляемым жизненным циклом.
 /// Все обращения к Unix-сокету выполняются на отдельных потоках.
 pub struct Viewer {
@@ -94,6 +116,7 @@ pub struct Viewer {
     /// Сервер подтвердил поддержку QEMU extended keyboard -258.
     extended_keyboard: Arc<std::sync::atomic::AtomicBool>,
     input: Sender<Input>,
+    keyboard_writes: Arc<KeyboardWrites>,
     /// Только актуальное движение мыши, без накопления старых позиций.
     pointer: Arc<Mutex<Option<Input>>>,
     shutdown: UnixStream,
@@ -130,8 +153,10 @@ impl Viewer {
         let reader_extended_keyboard = Arc::clone(&extended_keyboard);
         let input_writer = Arc::clone(&writer);
         let input_pointer = Arc::clone(&pointer);
+        let keyboard_writes = Arc::new(KeyboardWrites::default());
+        let writer_stats = Arc::clone(&keyboard_writes);
         thread::spawn(move || {
-            write_input(input_writer, input_rx, input_pointer);
+            write_input(input_writer, input_rx, input_pointer, &writer_stats);
         });
         thread::spawn(move || {
             if let Err(error) = read_frames_with_size(
@@ -153,6 +178,7 @@ impl Viewer {
             resize_status,
             extended_keyboard,
             input: input_tx,
+            keyboard_writes,
             pointer,
             shutdown,
         })
@@ -166,6 +192,16 @@ impl Viewer {
     /// Возвращает число обновлений, принятых RFB-reader с начала сессии.
     pub fn received_frames(&self) -> u64 {
         self.received_frames.load(Ordering::Relaxed)
+    }
+
+    /// Успешные записи down/up и ошибки записи/очереди клавиатуры.
+    /// Успех записи не означает подтверждение обработки гостевой ОС.
+    pub fn keyboard_writes(&self) -> (u64, u64, u64) {
+        (
+            self.keyboard_writes.down.load(Ordering::Relaxed),
+            self.keyboard_writes.up.load(Ordering::Relaxed),
+            self.keyboard_writes.errors.load(Ordering::Relaxed),
+        )
     }
 
     /// Возвращает текущее состояние согласования размера гостевого экрана.
@@ -215,10 +251,12 @@ impl Viewer {
                     *latest = Some(input);
                 }
             }
-            Input::Button { .. }
-            | Input::Key { .. }
-            | Input::ScanKey { .. }
-            | Input::Resize { .. } => {
+            Input::Key { .. } | Input::ScanKey { .. } => {
+                if self.input.send(input).is_err() {
+                    self.keyboard_writes.errors.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Input::Button { .. } | Input::Resize { .. } => {
                 let _ = self.input.send(input);
             }
         }
@@ -492,6 +530,7 @@ fn write_input(
     stream: Arc<Mutex<UnixStream>>,
     inputs: Receiver<Input>,
     pointer: Arc<Mutex<Option<Input>>>,
+    keyboard_writes: &KeyboardWrites,
 ) {
     loop {
         // Отправляем самое свежее положение, а не все промежуточные события.
@@ -509,7 +548,16 @@ fn write_input(
                         break;
                     }
                 }
-                if send_input(&stream, command).is_err() {
+                let key_down = match &command {
+                    Input::Key { down, .. } | Input::ScanKey { down, .. } => Some(*down),
+                    _ => None,
+                };
+                let result = send_input(&stream, command);
+                if let Some(down) = key_down {
+                    keyboard_writes.record(down, &result);
+                }
+                if let Err(error) = result {
+                    eprintln!("Velox Viewer: RFB input writer: {error}");
                     break;
                 }
             }
@@ -576,6 +624,38 @@ fn encode_input(input: Input) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn writer_sends_physical_key_pair_and_counts_successful_writes() {
+        let (writer, mut peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let (tx, rx) = mpsc::channel();
+        for down in [true, false] {
+            tx.send(Input::ScanKey {
+                keysym: 0,
+                scancode: 0x1e,
+                down,
+            })
+            .unwrap();
+        }
+        drop(tx);
+        let stats = KeyboardWrites::default();
+        write_input(
+            Arc::new(Mutex::new(writer)),
+            rx,
+            Arc::new(Mutex::new(None)),
+            &stats,
+        );
+        let mut bytes = [0; 24];
+        peer.read_exact(&mut bytes).unwrap();
+        assert_eq!(
+            bytes,
+            [255, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 30, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30]
+        );
+        assert_eq!(stats.down.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.up.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.errors.load(Ordering::Relaxed), 0);
+    }
+
     #[test]
     fn coalesces_pointer_motion_to_latest_position() {
         let slot = Mutex::new(None);
