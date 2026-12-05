@@ -329,7 +329,10 @@ impl NativeViewer {
                     } else {
                         self.pressed_keys.remove(&stroke.key).unwrap_or(keysym)
                     };
-                    self.transport.send(Input::Key { keysym: symbol, down });
+                    self.transport.send(Input::Key {
+                        keysym: symbol,
+                        down,
+                    });
                 }
                 event => self.transport.send(event),
             }
