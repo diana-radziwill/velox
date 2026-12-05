@@ -280,6 +280,9 @@ impl NativeViewer {
 
     /// Передаёт мышь, удерживая текущее состояние кнопок.
     fn pointer(&mut self, x: f32, y: f32) {
+        // Отдельный обработчик framebuffer гарантирует захват и после
+        // клика, даже если GPUI не всплывает MouseMove до корня.
+        self.update_hover(x, y);
         if let Some(position) = self.guest_position(x, y) {
             self.last_position = position;
             self.transport.send(Input::Pointer {
