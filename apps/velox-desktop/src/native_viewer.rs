@@ -11,6 +11,7 @@ use gpui::{
     div, img, prelude::*, px, rgb, size,
 };
 use image::{Frame as ImageFrame, RgbaImage};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -105,6 +106,13 @@ pub struct NativeViewer {
     buttons: u8,
     /// Фактически отправленные гостю модификаторы, отдельно от GPUI.
     sent_modifiers: Modifiers,
+    /// Физические клавиши, нажатые в госте: отпускаются при выходе мыши.
+    pressed_keys: BTreeSet<u32>,
+    /// Захват обычного ввода ограничен видимой областью гостевого экрана.
+    guest_hovered: bool,
+    /// Диагностика фактического получения GPUI событий колеса.
+    wheel_events: u64,
+    wheel_ticks: u64,
     /// Накопление дробных дельт колеса/тачпада в единицах RFB-щелчков.
     wheel_remainder: (f32, f32),
     last_position: (u16, u16),
@@ -212,6 +220,10 @@ impl NativeViewer {
             height: 0,
             buttons: 0,
             sent_modifiers: Modifiers::none(),
+            pressed_keys: BTreeSet::new(),
+            guest_hovered: false,
+            wheel_events: 0,
+            wheel_ticks: 0,
             wheel_remainder: (0.0, 0.0),
             last_position: (0, 0),
             viewport: Viewport::from_window(1050.0, 750.0),
@@ -231,6 +243,39 @@ impl NativeViewer {
     /// Точка ввода рассчитывается по последней реально отрисованной геометрии.
     fn guest_position(&self, x: f32, y: f32) -> Option<(u16, u16)> {
         self.viewport.guest_position(x, y, self.width, self.height)
+    }
+
+    /// Включает захват при наведении на изображение, снимает при уходе.
+    fn update_hover(&mut self, x: f32, y: f32) {
+        let hovered = self.guest_position(x, y).is_some();
+        if self.guest_hovered && !hovered {
+            self.release_guest_input();
+        }
+        self.guest_hovered = hovered;
+    }
+
+    /// Отпускает физические клавиши и модификаторы при потере захвата.
+    fn release_guest_input(&mut self) {
+        for symbol in std::mem::take(&mut self.pressed_keys) {
+            self.transport.send(Input::Key {
+                keysym: symbol,
+                down: false,
+            });
+        }
+        let mut releases = Vec::new();
+        sync_modifiers(&mut self.sent_modifiers, Modifiers::none(), &mut releases);
+        for event in releases {
+            self.transport.send(event);
+        }
+        if self.buttons != 0 {
+            self.buttons = 0;
+            self.transport.send(Input::Button {
+                buttons: 0,
+                x: self.last_position.0,
+                y: self.last_position.1,
+            });
+        }
+        self.guest_hovered = false;
     }
 
     /// Передаёт мышь, удерживая текущее состояние кнопок.
@@ -274,7 +319,28 @@ impl NativeViewer {
     fn key_event(&mut self, stroke: &Keystroke, down: bool) {
         let events = keyboard_events(&mut self.sent_modifiers, stroke, down);
         for event in events {
+            if let Input::Key { keysym, down } = event {
+                if !modifier_key(&stroke.key) {
+                    if down {
+                        self.pressed_keys.insert(keysym);
+                    } else {
+                        self.pressed_keys.remove(&keysym);
+                    }
+                }
+            }
             self.transport.send(event);
+        }
+    }
+
+    /// Специальная комбинация отправляется напрямую, даже если Hyprland
+    /// перехватывает соответствующий физический хоткей на хосте.
+    fn send_shortcut(&mut self, keys: &[u32]) {
+        self.release_guest_input();
+        for &keysym in keys {
+            self.transport.send(Input::Key { keysym, down: true });
+        }
+        for &keysym in keys.iter().rev() {
+            self.transport.send(Input::Key { keysym, down: false });
         }
     }
 
@@ -285,17 +351,17 @@ impl NativeViewer {
         let y = f32::from(event.position.y);
         if let Some(position) = self.guest_position(x, y) {
             self.last_position = position;
-            self.transport.send(Input::Pointer {
-                buttons: self.buttons,
-                x: position.0,
-                y: position.1,
-            });
-            for input in scroll_inputs(
+            self.wheel_events += 1;
+            let packets = scroll_inputs(
                 event.delta,
                 &mut self.wheel_remainder,
                 self.buttons,
                 position,
-            ) {
+            );
+            self.wheel_ticks += (packets.len() / 2) as u64;
+            // Клики и колёсико идут в FIFO-очередь RFB. Не добавляем
+            // coalesced Pointer: он может вмешаться между press/release.
+            for input in packets {
                 self.transport.send(input);
             }
         }
@@ -398,8 +464,13 @@ fn keyboard_events(current: &mut Modifiers, stroke: &Keystroke, down: bool) -> V
     if !modifier_key(stroke.key.as_str()) {
         // key_char учитывает раскладку, но при горячих клавишах нужна
         // физическая клавиша, иначе Ctrl+C может отправить Unicode-символ.
-        let name = if stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.platform
+        let name = if stroke.modifiers.control
+            || stroke.modifiers.alt
+            || stroke.modifiers.platform
+            || (stroke.modifiers.shift && stroke.key.len() == 1 && stroke.key.is_ascii())
         {
+            // Отправляем физическую «2» и отдельно Shift. Посылка готового
+            // символа «@» при уже зажатом Shift дублировала модификацию.
             stroke.key.as_str()
         } else {
             stroke.key_char.as_deref().unwrap_or(&stroke.key)
@@ -429,7 +500,7 @@ fn scroll_inputs(
 ) -> Vec<Input> {
     let (dx, dy) = match delta {
         ScrollDelta::Lines(point) => (point.x, point.y),
-        ScrollDelta::Pixels(point) => (f32::from(point.x) / 60.0, f32::from(point.y) / 60.0),
+        ScrollDelta::Pixels(point) => (f32::from(point.x) / 20.0, f32::from(point.y) / 20.0),
     };
     // Урезаем очень большие дельты: один пакет ввода не должен
     // блокировать следующие нажатия клавиш в очереди RFB.
@@ -561,6 +632,10 @@ fn keysym(name: &str) -> Option<u32> {
 
 impl Render for NativeViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Потеря фокуса окна не должна оставлять Shift/Alt нажатым в Windows.
+        if !window.is_window_active() && (self.guest_hovered || !self.pressed_keys.is_empty()) {
+            self.release_guest_input();
+        }
         // Arc::drop недостаточно: в GPUI 0.2.2 GPU-атлас удерживает
         // текстуру по уникальному RenderImage ID. Без drop_image каждый
         // кадр создаёт новый ресурс, что вызывает многогигабайтный рост RAM.
@@ -581,18 +656,41 @@ impl Render for NativeViewer {
         self.viewport = viewport;
         let image = self.image.clone();
         let title = self.title.clone();
-        let status = self.status.clone();
+        let status = format!("{} · wheel {}/{}", self.status, self.wheel_events, self.wheel_ticks);
+        let guest_hovered = self.guest_hovered;
         div()
             .size_full()
             .bg(rgb(0x10141d))
             .flex()
             .flex_col()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, _, _| {
-                viewer.key_event(&event.keystroke, true);
+            .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, window, cx| {
+                viewer.update_hover(f32::from(event.position.x), f32::from(event.position.y));
+                if viewer.guest_hovered && window.is_window_active() {
+                    viewer.focus.focus(window);
+                }
+                cx.notify();
             }))
-            .on_key_up(cx.listener(|viewer, event: &KeyUpEvent, _, _| {
-                viewer.key_event(&event.keystroke, false);
+            .on_mouse_exit(cx.listener(|viewer, _, _, cx| {
+                viewer.release_guest_input();
+                cx.notify();
+            }))
+            // На корне: изображение GPUI перекрывало hitbox слушателя
+            // колеса внутри framebuffer, поэтому обработчик не вызывался.
+            .on_scroll_wheel(cx.listener(|viewer, event: &ScrollWheelEvent, _, cx| {
+                viewer.scroll(event);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, _| {
+                if viewer.guest_hovered && window.is_window_active() {
+                    viewer.key_event(&event.keystroke, true);
+                }
+            }))
+            .on_key_up(cx.listener(|viewer, event: &KeyUpEvent, window, _| {
+                if viewer.guest_hovered && window.is_window_active() {
+                    viewer.key_event(&event.keystroke, false);
+                }
             }))
             .child(
                 div()
@@ -623,9 +721,6 @@ impl Render for NativeViewer {
                     .justify_center()
                     .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, _| {
                         viewer.pointer(f32::from(event.position.x), f32::from(event.position.y));
-                    }))
-                    .on_scroll_wheel(cx.listener(|viewer, event: &ScrollWheelEvent, _, _| {
-                        viewer.scroll(event);
                     }))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -675,7 +770,38 @@ impl Render for NativeViewer {
                     .p_4()
                     .text_sm()
                     .text_color(rgb(0x9aa9bd))
-                    .child("Нажми на экран для клавиатуры. Закрытие окна не выключает Windows."),
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(if guest_hovered {
+                        "Ввод в Windows · выведи мышь из экрана, чтобы освободить клавиатуру"
+                    } else {
+                        "Ввод Linux · наведи мышь на экран Windows для захвата"
+                    })
+                    .child(
+                        div()
+                            .id("shortcut-alt-tab")
+                            .p_1()
+                            .border_1()
+                            .border_color(rgb(0x59677b))
+                            .cursor_pointer()
+                            .child("Alt+Tab")
+                            .on_click(cx.listener(|viewer, _, _, _| {
+                                viewer.send_shortcut(&[0xffe9, 0xff09]);
+                            }))
+                    )
+                    .child(
+                        div()
+                            .id("shortcut-ctrl-alt-del")
+                            .p_1()
+                            .border_1()
+                            .border_color(rgb(0x59677b))
+                            .cursor_pointer()
+                            .child("Ctrl+Alt+Del")
+                            .on_click(cx.listener(|viewer, _, _, _| {
+                                viewer.send_shortcut(&[0xffe3, 0xffe9, 0xffff]);
+                            }))
+                    ),
             )
     }
 }
@@ -849,6 +975,21 @@ mod tests {
     }
 
     #[test]
+    fn shifted_number_uses_physical_key_not_precomposed_symbol() {
+        let mut current = Modifiers::none();
+        let stroke = Keystroke {
+            key: "2".into(),
+            key_char: Some("@".into()),
+            modifiers: Modifiers::shift(),
+        };
+        let events = keyboard_events(&mut current, &stroke, true);
+        assert!(matches!(events.as_slice(), [
+            Input::Key { keysym: 0xffe1, down: true },
+            Input::Key { keysym: 0x32, down: true },
+        ]));
+    }
+
+    #[test]
     fn shift_releases_even_if_gpui_reports_stale_modifier_state() {
         let mut current = Modifiers::none();
         let pressed = Keystroke {
@@ -933,7 +1074,7 @@ mod tests {
         let mut remainder = (0.0, 0.0);
         assert!(
             scroll_inputs(
-                ScrollDelta::Pixels(gpui::point(px(0.), px(20.))),
+                ScrollDelta::Pixels(gpui::point(px(0.), px(10.))),
                 &mut remainder,
                 0,
                 (1, 1),
@@ -942,7 +1083,7 @@ mod tests {
         );
         assert_eq!(
             scroll_inputs(
-                ScrollDelta::Pixels(gpui::point(px(0.), px(40.))),
+                ScrollDelta::Pixels(gpui::point(px(0.), px(10.))),
                 &mut remainder,
                 0,
                 (1, 1),
