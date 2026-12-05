@@ -8,5 +8,8 @@ rust-version.workspace = true
 [dependencies]
 velox-protocol = { path = "../../crates/velox-protocol" }
 
+[target.'cfg(windows)'.dependencies]
+windows-service = "=0.8.1"
+
 [lints]
 workspace = true

@@ -36,7 +36,45 @@ cargo run -p velox-cli -- vm-guest-status "$VM_ID"
 Ожидается status=connected, protocol=1, agent_version=0.1.0 и rtt_ms.
 Без агента status=waiting; без запущенной сессии offline.
 Закрыть агент, проверить waiting, снова открыть и проверить connected.
-Системная служба, Clipboard, Layout Sync и Display Sync ещё не включены.
+Clipboard, Layout Sync и Display Sync ещё не включены.
+
+## Экспериментальная системная служба
+
+Новый ISO содержит guest-tools.ps1. Закройте ранее запущенный консольный
+агент и откройте PowerShell от администратора. Перейдите на DVD Guest Tools
+(замените D: на фактическую букву) и выполните:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\guest-tools.ps1
+Get-Service VeloxGuestAgent
+Get-CimInstance Win32_Service -Filter "Name='VeloxGuestAgent'" | Select-Object Name, StartName, State, StartMode
+```
+
+Служба работает под LocalService, запускает собственный VGP worker и
+автоматически стартует с Windows. Обработка Stop не зависит от блокирующего
+VirtIO чтения: SCM supervisor завершает и ожидает дочерний процесс. Сам worker
+повторяет открытие порта каждые две секунды после ошибки. Версия VGP не менялась.
+Статус Running означает, что SCM запустил службу, а не что VGP подключён.
+Проверяйте connected в Velox Desktop или CLI. Если порт недоступен LocalService,
+не расширяйте ACL и не переключайте службу на LocalSystem без диагностики.
+
+```powershell
+Stop-Service VeloxGuestAgent
+Start-Service VeloxGuestAgent
+Restart-Service VeloxGuestAgent
+```
+
+Проверьте waiting/connected в Velox после остановки/старта, затем перезагрузите
+Windows и убедитесь, что подключение восстановилось без запуска консоли.
+Повторный запуск скрипта обновляет установленный агент после остановки службы.
+Удаление (с того же DVD):
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\guest-tools.ps1 -Uninstall
+```
+
+Практическая проверка SCM, прав на vioser и автозапуска ещё требуется.
+Session Agent, Named Pipes и capabilities остаются следующим этапом.
 
 ## ISO из скачанного ZIP
 
