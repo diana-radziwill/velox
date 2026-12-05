@@ -57,10 +57,19 @@ impl Control {
     }
 
     pub fn status(&self, actual: (u16, u16)) -> String {
-        let target = self.requested.map_or_else(String::new, |(w,h)| format!(" {w}×{h}"));
+        let target = self
+            .requested
+            .map_or_else(String::new, |(w, h)| format!(" {w}×{h}"));
         match &self.outcome {
-            Some(Ok(size)) if *size == actual && self.before == Some(*size) && self.requested != Some(*size) => {
-                format!(" · display{target}: unchanged, nearest {}×{}", size.0, size.1)
+            Some(Ok(size))
+                if *size == actual
+                    && self.before == Some(*size)
+                    && self.requested != Some(*size) =>
+            {
+                format!(
+                    " · display{target}: unchanged, nearest {}×{}",
+                    size.0, size.1
+                )
             }
             Some(Ok(size)) if *size == actual => {
                 format!(" · display {}×{}: applied", size.0, size.1)

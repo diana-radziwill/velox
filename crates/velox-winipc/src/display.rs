@@ -44,7 +44,10 @@ pub fn apply_display(request: DisplayRequest) -> DisplayResult {
         report(&trace);
         return DisplayResult::failure(request.serial, 3);
     };
-    trace.push_str(&format!("Current: {}x{} @ {} Hz\n", current.dmPelsWidth, current.dmPelsHeight, current.dmDisplayFrequency));
+    trace.push_str(&format!(
+        "Current: {}x{} @ {} Hz\n",
+        current.dmPelsWidth, current.dmPelsHeight, current.dmDisplayFrequency
+    ));
     let mut candidates = Vec::new();
     let mut sizes = std::collections::BTreeSet::new();
     for index in 0..512 {
@@ -74,7 +77,9 @@ pub fn apply_display(request: DisplayRequest) -> DisplayResult {
     }
     trace.push_str(&format!("Supported modes (bounded, 32 bpp): {sizes:?}\n"));
     report(&trace);
-    if sizes.len() <= 1 && dimensions(&current) != Some((request.width, request.height)) {
+    if sizes.iter().all(|size| Some(*size) == dimensions(&current))
+        && dimensions(&current) != Some((request.width, request.height))
+    {
         trace.push_str("No alternative display mode; check the Windows VGA driver\n");
         report(&trace);
         return DisplayResult::failure(request.serial, 2);
