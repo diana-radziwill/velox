@@ -5,9 +5,11 @@ exclude = ["apps/velox-desktop"]
 members = [
     "apps/velox-cli",
     "apps/velox-daemon",
+    "apps/velox-guest-agent",
     "crates/velox-domain",
     "crates/velox-config",
     "crates/velox-core",
+    "crates/velox-protocol",
     "backends/velox-qemu",
 ]
 

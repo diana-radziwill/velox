@@ -1,0 +1,212 @@
+//! VGP v1: ограниченные типизированные кадры управления гостем.
+//! Не зависит от ОС, QEMU, UI и сетевого транспорта.
+
+use std::io::{self, Read, Write};
+
+pub const VERSION: u16 = 1;
+pub const PORT_NAME: &str = "org.velox.guest_agent.0";
+pub const HEADER_SIZE: usize = 20;
+pub const MAX_PAYLOAD: usize = 64;
+const MAGIC: [u8; 4] = *b"VGP1";
+
+/// Сообщения первой версии. Новые возможности требуют явного согласования.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Message {
+    Hello,
+    HelloAck { agent_version: String },
+    Ping,
+    Pong,
+}
+
+/// Запрос и ответ используют одинаковый ненулевой идентификатор.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    pub request_id: u32,
+    pub message: Message,
+}
+
+/// Создаёт ошибку неподдерживаемого или повреждённого кадра.
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "некорректный VGP v1 кадр")
+}
+
+/// Разрешает только короткую ASCII-версию агента, без управляющих символов.
+fn valid_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.len() <= MAX_PAYLOAD
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+}
+
+/// Записывает кадр с big-endian заголовком и строго проверенным payload.
+///
+/// # Errors
+/// Ошибка ввода-вывода или недопустимое сообщение.
+pub fn write_frame(writer: &mut impl Write, frame: &Frame) -> io::Result<()> {
+    let (kind, body): (u32, &[u8]) = match &frame.message {
+        Message::Hello => (1, &[]),
+        Message::HelloAck { agent_version } if valid_version(agent_version) => {
+            (2, agent_version.as_bytes())
+        }
+        Message::HelloAck { .. } => return Err(invalid()),
+        Message::Ping => (3, &[]),
+        Message::Pong => (4, &[]),
+    };
+    if frame.request_id == 0 {
+        return Err(invalid());
+    }
+    let mut header = [0; HEADER_SIZE];
+    header[..4].copy_from_slice(&MAGIC);
+    header[4..6].copy_from_slice(&VERSION.to_be_bytes());
+    header[8..12].copy_from_slice(&kind.to_be_bytes());
+    header[12..16].copy_from_slice(&frame.request_id.to_be_bytes());
+    header[16..20].copy_from_slice(&(body.len() as u32).to_be_bytes());
+    writer.write_all(&header)?;
+    writer.write_all(body)?;
+    writer.flush()
+}
+
+/// Читает ровно один кадр. Размер проверяется до чтения payload.
+///
+/// # Errors
+/// Ошибка чтения, неизвестная версия/тип, размер, флаги или идентификатор.
+pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
+    let mut header = [0; HEADER_SIZE];
+    reader.read_exact(&mut header)?;
+    let version = u16::from_be_bytes([header[4], header[5]]);
+    let flags = u16::from_be_bytes([header[6], header[7]]);
+    let kind = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+    let request_id = u32::from_be_bytes([header[12], header[13], header[14], header[15]]);
+    let length = u32::from_be_bytes([header[16], header[17], header[18], header[19]]) as usize;
+    if header[..4] != MAGIC
+        || version != VERSION
+        || flags != 0
+        || request_id == 0
+        || length > MAX_PAYLOAD
+        || !matches!((kind, length), (1 | 3 | 4, 0) | (2, 1..=MAX_PAYLOAD))
+    {
+        return Err(invalid());
+    }
+    let mut body = [0; MAX_PAYLOAD];
+    reader.read_exact(&mut body[..length])?;
+    let message = match kind {
+        1 => Message::Hello,
+        2 => {
+            let agent_version = std::str::from_utf8(&body[..length]).map_err(|_| invalid())?;
+            if !valid_version(agent_version) {
+                return Err(invalid());
+            }
+            Message::HelloAck {
+                agent_version: agent_version.to_owned(),
+            }
+        }
+        3 => Message::Ping,
+        4 => Message::Pong,
+        _ => return Err(invalid()),
+    };
+    Ok(Frame {
+        request_id,
+        message,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn golden_header_and_roundtrip() {
+        let frame = Frame {
+            request_id: 7,
+            message: Message::Ping,
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &frame).unwrap();
+        assert_eq!(
+            bytes,
+            [b'V', b'G', b'P', b'1', 0, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 7, 0, 0, 0, 0]
+        );
+        assert_eq!(read_frame(&mut bytes.as_slice()).unwrap(), frame);
+    }
+
+    #[test]
+    fn concatenated_messages_keep_boundaries() {
+        let frames = [
+            Frame {
+                request_id: 1,
+                message: Message::Hello,
+            },
+            Frame {
+                request_id: 1,
+                message: Message::HelloAck {
+                    agent_version: "0.1.0".into(),
+                },
+            },
+            Frame {
+                request_id: 2,
+                message: Message::Pong,
+            },
+        ];
+        let mut data = Vec::new();
+        for frame in &frames {
+            write_frame(&mut data, frame).unwrap();
+        }
+        let mut reader = data.as_slice();
+        for frame in frames {
+            assert_eq!(read_frame(&mut reader).unwrap(), frame);
+        }
+        assert!(reader.is_empty());
+    }
+
+    #[test]
+    fn rejects_bad_headers_before_payload_read() {
+        let mut data = Vec::new();
+        write_frame(
+            &mut data,
+            &Frame {
+                request_id: 1,
+                message: Message::Hello,
+            },
+        )
+        .unwrap();
+        for (index, value) in [(0, 0), (5, 2), (7, 1), (11, 99), (15, 0), (16, 255)] {
+            let mut bad = data.clone();
+            bad[index] = value;
+            assert_eq!(
+                read_frame(&mut bad.as_slice()).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        assert_eq!(
+            read_frame(&mut &data[..19]).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_version_and_request_id() {
+        for frame in [
+            Frame {
+                request_id: 0,
+                message: Message::Ping,
+            },
+            Frame {
+                request_id: 1,
+                message: Message::HelloAck {
+                    agent_version: "bad\nversion".into(),
+                },
+            },
+            Frame {
+                request_id: 1,
+                message: Message::HelloAck {
+                    agent_version: "x".repeat(65),
+                },
+            },
+        ] {
+            let mut bytes = Vec::new();
+            assert!(write_frame(&mut bytes, &frame).is_err());
+            assert!(bytes.is_empty());
+        }
+    }
+}

@@ -5,6 +5,7 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("velox-daemon поддерживает только Linux");
 
+mod guest_connection;
 mod supervisor;
 mod swtpm;
 
@@ -975,6 +976,15 @@ impl Store {
                     Ok(()) => json!({"ok": true}),
                     Err(error) => json!({"ok": false, "error": error}),
                 }
+            }
+            Some("vm-guest-status") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                if !self.machines.contains_key(id) {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                }
+                json!({"ok": true, "id": id, "guest": self.supervisor.guest_status(id)})
             }
             Some("vm-native-viewer") => {
                 let Some(id) = request["id"].as_str() else {

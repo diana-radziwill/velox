@@ -10,6 +10,7 @@ velox-domain = { path = "../../crates/velox-domain" }
 velox-config = { path = "../../crates/velox-config" }
 velox-qemu = { path = "../../backends/velox-qemu" }
 serde_json = "1.0"
+velox-protocol = { path = "../../crates/velox-protocol" }
 
 [lints]
 workspace = true

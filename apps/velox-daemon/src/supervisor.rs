@@ -3,6 +3,7 @@
 //! Дочерние процессы живут, пока работает демон. После рестарта демона
 //! восстановление сессий пока не реализовано.
 
+use crate::guest_connection::GuestConnection;
 use crate::swtpm::SwtpmProcess;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -27,6 +28,7 @@ struct Session {
     process: QemuProcess,
     /// Процесс swtpm освобождается только после завершения QEMU.
     _tpm: Option<SwtpmProcess>,
+    guest: Option<GuestConnection>,
 }
 
 /// Владелец процессов QEMU на протяжении жизни пользовательского демона.
@@ -66,6 +68,7 @@ impl Supervisor {
                 kind: SessionKind::Smoke,
                 process,
                 _tpm: None,
+                guest: None,
             },
         );
         Ok(())
@@ -127,15 +130,25 @@ impl Supervisor {
             Duration::from_secs(15),
         )
         .map_err(|error| error.to_string())?;
+        let guest = process.guest_socket().map(|path| GuestConnection::start(path.to_path_buf()));
         self.sessions.insert(
             id.clone(),
             Session {
                 kind: SessionKind::Windows,
                 process,
                 _tpm: tpm,
+                guest,
             },
         );
         Ok(())
+    }
+
+    /// Возвращает состояние VGP без обращения к QMP или ожидания гостя.
+    pub fn guest_status(&self, id: &str) -> serde_json::Value {
+        match self.sessions.get(id).and_then(|session| session.guest.as_ref()) {
+            Some(guest) => guest.snapshot(),
+            None => serde_json::json!({"status": "offline"}),
+        }
     }
 
     /// Возвращает актуальное состояние QEMU, а не только запись в реестре.

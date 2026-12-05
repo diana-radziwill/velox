@@ -62,6 +62,7 @@ pub struct QemuProcess {
     _socket_dir: QmpSocketDir,
     spice_socket: Option<PathBuf>,
     vnc_socket: Option<PathBuf>,
+    guest_socket: Option<PathBuf>,
 }
 
 /// Приватный каталог QMP, автоматически удаляемый при завершении.
@@ -102,6 +103,7 @@ impl Drop for QmpSocketDir {
         let _ = fs::remove_file(self.socket());
         let _ = fs::remove_file(self.0.join("display.sock"));
         let _ = fs::remove_file(self.0.join("viewer-vnc.sock"));
+        let _ = fs::remove_file(self.0.join("guest-agent.sock"));
         let _ = fs::remove_dir(&self.0);
     }
 }
@@ -191,6 +193,12 @@ impl QemuProcess {
     #[must_use]
     pub fn vnc_socket(&self) -> Option<&Path> {
         self.vnc_socket.as_deref()
+    }
+
+    /// Приватный сокет управляющего канала VGP этой сессии.
+    #[must_use]
+    pub fn guest_socket(&self) -> Option<&Path> {
+        self.guest_socket.as_deref()
     }
 
     /// Проверяет, остался ли процесс QEMU живым, не блокируя поток.
@@ -299,6 +307,7 @@ impl QemuProcess {
 
         let spice_socket = spice.then(|| socket_dir.0.join("display.sock"));
         let vnc_socket = spice.then(|| socket_dir.0.join("viewer-vnc.sock"));
+        let guest_socket = spice.then(|| socket_dir.0.join("guest-agent.sock"));
         let mut command = Command::new(executable);
         command.args(args).arg("-qmp").arg(qmp_address);
         if let Some(path) = &spice_socket {
@@ -314,6 +323,12 @@ impl QemuProcess {
             command
                 .arg("-vnc")
                 .arg(format!("unix:{}", path.replace(',', ",,")));
+        }
+        if let Some(path) = &guest_socket {
+            let path = path.to_str().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "путь VGP не UTF-8")
+            })?;
+            command.args(guest_channel_args(path));
         }
         let mut child = command
             .stdin(Stdio::null())
@@ -341,6 +356,7 @@ impl QemuProcess {
                         _socket_dir: socket_dir,
                         spice_socket,
                         vnc_socket,
+                        guest_socket,
                     });
                 }
                 Err(_) => thread::sleep(Duration::from_millis(25)),
@@ -394,6 +410,18 @@ fn spice_option(path: &str) -> String {
     )
 }
 
+/// Выделяет отдельный VirtIO Serial port, не используемый SPICE и QMP.
+fn guest_channel_args(path: &str) -> [String; 6] {
+    [
+        "-device".into(),
+        "virtio-serial-pci,id=velox-serial".into(),
+        "-chardev".into(),
+        format!("socket,id=velox-agent,path={},server=on,wait=off", path.replace(',', ",,")),
+        "-device".into(),
+        "virtserialport,bus=velox-serial.0,chardev=velox-agent,name=org.velox.guest_agent.0".into(),
+    ]
+}
+
 /// Формирует аргументы временного headless QEMU, без командной оболочки.
 fn smoke_arguments() -> Vec<String> {
     vec![
@@ -426,6 +454,17 @@ mod tests {
             spice_option("/run/user/1000/velox,a/display.sock"),
             "unix=on,addr=/run/user/1000/velox,,a/display.sock,disable-ticketing=on"
         );
+    }
+
+    #[test]
+    fn guest_channel_uses_private_socket_and_named_port() {
+        let args = guest_channel_args("/run/user/1000/velox,a/guest-agent.sock");
+        assert_eq!(args[1], "virtio-serial-pci,id=velox-serial");
+        assert_eq!(
+            args[3],
+            "socket,id=velox-agent,path=/run/user/1000/velox,,a/guest-agent.sock,server=on,wait=off"
+        );
+        assert!(args[5].ends_with("name=org.velox.guest_agent.0"));
     }
 
     #[test]

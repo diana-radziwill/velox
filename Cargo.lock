@@ -124,11 +124,23 @@ dependencies = [
  "serde_json",
  "velox-config",
  "velox-domain",
+ "velox-protocol",
  "velox-qemu",
 ]
 
 [[package]]
 name = "velox-domain"
+version = "0.1.0"
+
+[[package]]
+name = "velox-guest-agent"
+version = "0.1.0"
+dependencies = [
+ "velox-protocol",
+]
+
+[[package]]
+name = "velox-protocol"
 version = "0.1.0"
 
 [[package]]

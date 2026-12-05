@@ -43,6 +43,7 @@ fn print_help() {
     println!("  vm-media-set <id> <disk> <iso> <code> <vars>  Сохранить пути Windows");
     println!("  vm-start <id>                Запустить Windows через демон (без экрана)");
     println!("  vm-status <id>               Получить состояние QEMU");
+    println!("  vm-guest-status <id>         Состояние Velox Guest Agent");
     println!("  vm-view <id>                 Открыть SPICE Viewer (временный внешний клиент)");
     println!("  vm-pause <id>                Приостановить выполнение Windows");
     println!(
@@ -220,6 +221,17 @@ fn run_vm_media_set(mut args: impl Iterator<Item = String>) -> Result<(), String
         }
     }))?;
     println!("Носители Windows сохранены для {id}");
+    Ok(())
+}
+
+/// Запрашивает состояние VGP, не обращаясь к гостю синхронно.
+fn run_guest_status(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let id = args.next().ok_or("укажите ID зарегистрированной ВМ")?;
+    if args.next().is_some() {
+        return Err("слишком много аргументов".into());
+    }
+    let reply = daemon_request(serde_json::json!({"command": "vm-guest-status", "id": id}))?;
+    println!("{}", reply["guest"]);
     Ok(())
 }
 
@@ -559,6 +571,7 @@ fn main() -> ExitCode {
         Some("vm-media-set") => run_vm_media_set(args),
         Some("vm-start") => run_vm_action("vm-start", args),
         Some("vm-status") => run_vm_action("vm-status", args),
+        Some("vm-guest-status") => run_guest_status(args),
         Some("vm-view") => run_vm_view(args),
         Some("vm-pause") => run_vm_action("vm-pause", args),
         Some("vm-resume") => run_vm_action("vm-resume", args),
