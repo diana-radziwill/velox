@@ -110,7 +110,10 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
         || flags != 0
         || request_id == 0
         || length > MAX_PAYLOAD
-        || !matches!((kind, length), (1 | 3 | 4 | 5, 0) | (2, 1..=MAX_PAYLOAD) | (6, 5))
+        || !matches!(
+            (kind, length),
+            (1 | 3 | 4 | 5, 0) | (2, 1..=MAX_PAYLOAD) | (6, 5)
+        )
     {
         return Err(invalid());
     }
@@ -159,7 +162,10 @@ mod tests {
             Message::SessionStatusAck(SessionStatus::Waiting),
             Message::SessionStatusAck(SessionStatus::Connected(4)),
         ] {
-            let frame = Frame { request_id: 7, message };
+            let frame = Frame {
+                request_id: 7,
+                message,
+            };
             let mut bytes = Vec::new();
             write_frame(&mut bytes, &frame).unwrap();
             assert_eq!(read_frame(&mut bytes.as_slice()).unwrap(), frame);

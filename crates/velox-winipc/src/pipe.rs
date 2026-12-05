@@ -17,7 +17,9 @@ use windows_sys::Win32::{
     Foundation::{
         ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, INVALID_HANDLE_VALUE, LocalFree,
     },
-    Security::{Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES},
+    Security::{
+        Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES,
+    },
     Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND, ReadFile},
     System::{
         Pipes::{
@@ -70,6 +72,7 @@ impl Monitor {
                     Ok(server) => {
                         update(&worker, |s| s.available = true);
                         server.run(&worker);
+                        thread::sleep(Duration::from_secs(2));
                     }
                     Err(_) => {
                         update(&worker, |s| *s = State::default());
@@ -114,7 +117,10 @@ impl Server {
         // SAFETY: строки NUL-terminated, out-pointer валиден; Windows выделяет SD.
         if unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(), 1, &mut descriptor, null_mut(),
+                sddl.as_ptr(),
+                1,
+                &mut descriptor,
+                null_mut(),
             )
         } == 0
         {
@@ -131,7 +137,11 @@ impl Server {
                 name.as_ptr(),
                 PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
                 PIPE_TYPE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                1, 0, 64, 0, &attributes,
+                1,
+                0,
+                64,
+                0,
+                &attributes,
             )
         };
         let error = io::Error::last_os_error();
@@ -196,9 +206,7 @@ impl Server {
             let mut byte = 0_u8;
             let mut read = 0_u32;
             // SAFETY: buffer имеет один байт, read валиден; synchronous NOWAIT I/O.
-            let ok = unsafe {
-                ReadFile(raw, &mut byte, 1, &mut read, null_mut())
-            };
+            let ok = unsafe { ReadFile(raw, &mut byte, 1, &mut read, null_mut()) };
             if ok != 0 && read == 1 {
                 if byte == HEARTBEAT {
                     update(state, |s| s.last = Some((session, Instant::now())));

@@ -10,7 +10,9 @@ use std::sync::{
 };
 use std::thread;
 use std::time::{Duration, Instant};
-use velox_protocol::{Frame, Message, SESSION_EXTENSION, SessionStatus, VERSION, read_frame, write_frame};
+use velox_protocol::{
+    Frame, Message, SESSION_EXTENSION, SessionStatus, VERSION, read_frame, write_frame,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 const INTERVAL: Duration = Duration::from_secs(2);
@@ -164,8 +166,13 @@ fn run_session(
         let rtt_ms = started.elapsed().as_millis() as u64;
         id = id.checked_add(1).unwrap_or(2);
         let session = if supports_session {
-            let Message::SessionStatusAck(value) = exchange(stream, stop, id, Message::SessionStatus)? else {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "VGP SessionStatusAck"));
+            let Message::SessionStatusAck(value) =
+                exchange(stream, stop, id, Message::SessionStatus)?
+            else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "VGP SessionStatusAck",
+                ));
             };
             id = id.checked_add(1).unwrap_or(2);
             Some(value)

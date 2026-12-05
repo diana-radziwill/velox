@@ -383,7 +383,10 @@ pub fn list() -> Result<Vec<Machine>, String> {
                         guest["status"].as_str().unwrap_or("unknown").to_owned()
                     };
                     let session_status = match guest["session_agent"].as_str() {
-                        Some("connected") => format!("connected · session {}", guest["session_id"].as_u64().unwrap_or(0)),
+                        Some("connected") => format!(
+                            "connected · session {}",
+                            guest["session_id"].as_u64().unwrap_or(0)
+                        ),
                         Some(status) => status.to_owned(),
                         None => "unsupported / offline".into(),
                     };

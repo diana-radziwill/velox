@@ -112,7 +112,11 @@ impl Desktop {
                 section("Integration")
                     .child(detail("guest agent", vm.guest_status.clone()))
                     .child(detail("session agent", vm.session_status.clone()))
-                    .child(div().text_color(rgb(MUTED)).child("Clipboard / Display / Layout: not available yet")),
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child("Clipboard / Display / Layout: not available yet"),
+                    ),
             )
             .child(
                 section("CPU / RAM")

@@ -29,16 +29,20 @@ pub fn run(worker: bool) -> ! {
         match OpenOptions::new().read(true).write(true).open(DEVICE) {
             Ok(mut port) => {
                 report(worker, "VirtIO port opened; waiting for host handshake");
-                if let Err(error) = crate::session::serve(&mut port, || {
-                    report(worker, "VGP handshake completed");
-                }, || {
-                    use velox_protocol::SessionStatus;
-                    match monitor.as_ref().and_then(velox_winipc::Monitor::snapshot) {
-                        None => SessionStatus::Unavailable,
-                        Some(None) => SessionStatus::Waiting,
-                        Some(Some(id)) => SessionStatus::Connected(id),
-                    }
-                }) {
+                if let Err(error) = crate::session::serve(
+                    &mut port,
+                    || {
+                        report(worker, "VGP handshake completed");
+                    },
+                    || {
+                        use velox_protocol::SessionStatus;
+                        match monitor.as_ref().and_then(velox_winipc::Monitor::snapshot) {
+                            None => SessionStatus::Unavailable,
+                            Some(None) => SessionStatus::Waiting,
+                            Some(Some(id)) => SessionStatus::Connected(id),
+                        }
+                    },
+                ) {
                     report(worker, &format!("VGP connection closed: {error}"));
                 }
             }
