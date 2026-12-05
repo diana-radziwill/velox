@@ -4,6 +4,7 @@
 //! Принимает BGRA8 кадры и передаёт их GPUI без PNG encode/decode.
 
 mod keyboard;
+mod side_mouse;
 mod wayland_input;
 
 use crate::rfb::{Event, Frame, Input, ResizeStatus, Viewer};
@@ -830,7 +831,7 @@ impl Render for NativeViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.raw_keyboard_initialized {
             self.raw_keyboard_initialized = true;
-            match WaylandKeyboard::new(window) {
+            match WaylandKeyboard::new(window, &self.title) {
                 Ok(raw) => self.raw_keyboard = Some(raw),
                 Err(error) => eprintln!("Velox Viewer: raw keyboard: {error}"),
             }

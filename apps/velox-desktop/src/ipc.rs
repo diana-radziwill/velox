@@ -374,6 +374,14 @@ pub fn viewer_socket(id: &str) -> Result<String, String> {
         .ok_or_else(|| "Ответ не содержит путь к SPICE".to_owned())
 }
 
+/// Передаёт одну боковую кнопку мыши через демон (только из фонового потока).
+pub fn side_mouse_button(id: &str, button: &str, down: bool) -> Result<(), String> {
+    request_value(&json!({
+        "command": "vm-side-mouse", "id": id, "button": button, "down": down
+    }))?;
+    Ok(())
+}
+
 /// Запрашивает локальный VNC/RFB-сокет для встроенного GPUI Viewer.
 pub fn native_viewer_socket(id: &str) -> Result<String, String> {
     let reply = request("vm-native-viewer", Some(id))?;

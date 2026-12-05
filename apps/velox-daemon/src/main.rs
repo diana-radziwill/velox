@@ -956,6 +956,26 @@ impl Store {
                 }
                 json!({"ok": true, "id": id})
             }
+            Some("vm-side-mouse") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                if !self.machines.contains_key(id) {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                }
+                let forward = match request["button"].as_str() {
+                    Some("back") => false,
+                    Some("forward") => true,
+                    _ => return json!({"ok": false, "error": "неизвестная боковая кнопка"}),
+                };
+                let Some(down) = request["down"].as_bool() else {
+                    return json!({"ok": false, "error": "не указано состояние кнопки"});
+                };
+                match self.supervisor.side_mouse_button(id, forward, down) {
+                    Ok(()) => json!({"ok": true}),
+                    Err(error) => json!({"ok": false, "error": error}),
+                }
+            }
             Some("vm-native-viewer") => {
                 let Some(id) = request["id"].as_str() else {
                     return json!({"ok": false, "error": "не указан ID"});

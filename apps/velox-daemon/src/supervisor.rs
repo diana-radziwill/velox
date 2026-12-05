@@ -261,6 +261,18 @@ impl Supervisor {
         Ok(socket.to_string_lossy().into_owned())
     }
 
+    /// Передаёт только боковую кнопку существующей Windows-сессии.
+    pub fn side_mouse_button(&mut self, id: &str, forward: bool, down: bool) -> Result<(), String> {
+        let session = self.sessions.get_mut(id).ok_or("ВМ не запущена")?;
+        if session.kind != SessionKind::Windows {
+            return Err("команда доступна только для Windows-сессии".into());
+        }
+        session
+            .process
+            .side_mouse_button(forward, down)
+            .map_err(|error| error.to_string())
+    }
+
     /// Останавливает исключительно тестовую сессию без гостевой ОС.
     ///
     /// # Ошибки

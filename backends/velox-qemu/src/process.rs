@@ -204,6 +204,21 @@ impl QemuProcess {
         Ok(self.child.try_wait()?.is_none())
     }
 
+    /// Передаёт боковую кнопку USB tablet через QMP: side (назад) или extra (вперёд).
+    ///
+    /// # Errors
+    /// Возвращает ошибку, если QEMU отклонил событие.
+    pub fn side_mouse_button(&mut self, forward: bool, down: bool) -> Result<(), ProcessError> {
+        let button = if forward { "extra" } else { "side" };
+        self.qmp.execute(
+            "input-send-event",
+            Some(serde_json::json!({
+                "events": [{"type": "btn", "data": {"button": button, "down": down}}]
+            })),
+        )?;
+        Ok(())
+    }
+
     /// Запрашивает штатное выключение гостя через ACPI.
     ///
     /// # Ошибки

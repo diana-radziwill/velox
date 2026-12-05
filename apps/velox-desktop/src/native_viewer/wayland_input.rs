@@ -2,6 +2,7 @@
 //! Не читает /dev/input, не создаёт глобальный grab и не управляет чужими окнами.
 
 use super::keyboard::PressedKeys;
+use super::side_mouse::{SIDE_BUTTONS, SideButton, SideMouse};
 use crate::rfb::{Input, Viewer};
 use gpui::Window;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
@@ -20,6 +21,7 @@ pub(super) struct WaylandKeyboard {
     queue: EventQueue<State>,
     state: State,
     connection: Connection,
+    side_mouse: SideMouse,
 }
 
 struct State {
@@ -36,11 +38,13 @@ struct State {
     failed: bool,
     pressed: PressedKeys,
     pending: Vec<(u32, bool)>,
+    side_held: [bool; 2],
+    side_pending: Vec<(SideButton, bool)>,
 }
 
 impl WaylandKeyboard {
     /// Подключается к существующему wl_display, не забирая его у GPUI.
-    pub(super) fn new(window: &Window) -> Result<Self, String> {
+    pub(super) fn new(window: &Window, vm_id: &str) -> Result<Self, String> {
         let display = window.display_handle().map_err(|error| error.to_string())?;
         let handle = HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
         let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(handle)) =
@@ -81,12 +85,15 @@ impl WaylandKeyboard {
             failed: false,
             pressed: PressedKeys::default(),
             pending: Vec::new(),
+            side_held: [false; 2],
+            side_pending: Vec::new(),
         };
         let _ = connection.flush();
         Ok(Self {
             queue,
             state,
             connection,
+            side_mouse: SideMouse::new(vm_id.to_owned()),
         })
     }
 
@@ -95,6 +102,7 @@ impl WaylandKeyboard {
         self.state.requested = requested && transport.extended_keyboard_enabled();
         self.state.refresh(&self.queue.handle());
         self.deliver(transport);
+        self.deliver_side_mouse();
         let _ = self.connection.flush();
     }
 
@@ -106,6 +114,7 @@ impl WaylandKeyboard {
         }
         self.state.refresh(&self.queue.handle());
         self.deliver(transport);
+        self.deliver_side_mouse();
         let _ = self.connection.flush();
     }
 
@@ -117,6 +126,13 @@ impl WaylandKeyboard {
                 scancode,
                 down,
             });
+        }
+    }
+
+    /// Передаёт боковые кнопки через QMP, отдельно от RFB клавиатуры.
+    fn deliver_side_mouse(&mut self) {
+        for (button, down) in self.state.side_pending.drain(..) {
+            self.side_mouse.send(button, down);
         }
     }
 
@@ -150,6 +166,7 @@ impl State {
             || self.keyboard.is_none()
         {
             self.pending.extend(self.pressed.release());
+            self.release_side_mouse();
             self.clear_inhibitor();
             return;
         }
@@ -157,6 +174,15 @@ impl State {
             && let (Some((_, manager)), Some((_, seat))) = (&self.manager, &self.seat)
         {
             self.inhibitor = Some(manager.inhibit_shortcuts(&self.surface, seat, qh, ()));
+        }
+    }
+
+    /// Отпускает боковые кнопки при выходе из области гостя.
+    fn release_side_mouse(&mut self) {
+        for button in SIDE_BUTTONS {
+            if std::mem::take(&mut self.side_held[button.index()]) {
+                self.side_pending.push((button, false));
+            }
         }
     }
 
@@ -303,6 +329,25 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 state.pointer_inside = surface.id() == state.surface.id();
             }
             wl_pointer::Event::Leave { .. } => state.pointer_inside = false,
+            wl_pointer::Event::Button {
+                button,
+                state: WEnum::Value(button_state),
+                ..
+            } if state.requested && state.focused && state.pointer_inside && !state.failed => {
+                if let Some(button) = SideButton::from_evdev(button) {
+                    let down = button_state == wl_pointer::ButtonState::Pressed;
+                    let held = &mut state.side_held[button.index()];
+                    if *held != down {
+                        if state.side_pending.len() >= 32 {
+                            state.release_side_mouse();
+                            state.failed = true;
+                        } else {
+                            *held = down;
+                            state.side_pending.push((button, down));
+                        }
+                    }
+                }
+            }
             _ => return,
         }
         state.refresh(qh);
