@@ -6,8 +6,9 @@
 use crate::rfb::{Event, Frame, Input, ResizeStatus, Viewer};
 use gpui::{
     App, Bounds, Context, CursorStyle, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Render, RenderImage,
-    Timer, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, size,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    Render, RenderImage, ScrollDelta, ScrollWheelEvent, Timer, Window, WindowBounds, WindowOptions,
+    div, img, prelude::*, px, rgb, size,
 };
 use image::{Frame as ImageFrame, RgbaImage};
 use std::sync::Arc;
@@ -102,6 +103,10 @@ pub struct NativeViewer {
     width: u16,
     height: u16,
     buttons: u8,
+    /// Фактически отправленные гостю модификаторы, отдельно от GPUI.
+    sent_modifiers: Modifiers,
+    /// Накопление дробных дельт колеса/тачпада в единицах RFB-щелчков.
+    wheel_remainder: (f32, f32),
     last_position: (u16, u16),
     viewport: Viewport,
     resize_changed_at: Instant,
@@ -206,6 +211,8 @@ impl NativeViewer {
             width: 0,
             height: 0,
             buttons: 0,
+            sent_modifiers: Modifiers::none(),
+            wheel_remainder: (0.0, 0.0),
             last_position: (0, 0),
             viewport: Viewport::from_window(1050.0, 750.0),
             resize_changed_at: Instant::now(),
@@ -259,12 +266,139 @@ impl NativeViewer {
         });
     }
 
-    /// Отправляет X11 keysym (в том числе Unicode) в протокол RFB.
-    fn key(&self, name: &str, down: bool) {
-        if let Some(keysym) = keysym(name) {
-            self.transport.send(Input::Key { keysym, down });
+    /// Синхронизирует модификаторы перед клавишей и освобождает после неё.
+    ///
+    /// GPUI может не присылать отдельный KeyDown для Shift/Control, но
+    /// передаёт их состояние в каждом Keystroke. Поэтому состояние
+    /// создаём явно, в том числе для Shift+F10 и Ctrl+Alt+Del.
+    fn key_event(&mut self, stroke: &Keystroke, down: bool) {
+        let events = keyboard_events(&mut self.sent_modifiers, stroke, down);
+        for event in events {
+            self.transport.send(event);
         }
     }
+
+    /// Отправляет RFB wheel press/release (бит 3=up, 4=down, 5=left, 6=right).
+    /// Маска обычных удерживаемых кнопок не меняется.
+    fn scroll(&mut self, event: &ScrollWheelEvent) {
+        let x = f32::from(event.position.x);
+        let y = f32::from(event.position.y);
+        if let Some(position) = self.guest_position(x, y) {
+            self.last_position = position;
+            self.transport.send(Input::Pointer {
+                buttons: self.buttons, x: position.0, y: position.1,
+            });
+            for input in scroll_inputs(
+                event.delta, &mut self.wheel_remainder, self.buttons, position,
+            ) {
+                self.transport.send(input);
+            }
+        }
+    }
+}
+
+/// Распознаёт клавиши-модификаторы независимо от раскладки GPUI.
+fn modifier_key(name: &str) -> bool {
+    matches!(name, "shift" | "shiftleft" | "shift-left" | "leftshift"
+        | "shiftright" | "shift-right" | "rightshift"
+        | "control" | "ctrl" | "controlleft" | "control-left" | "leftcontrol"
+        | "controlright" | "control-right" | "rightcontrol"
+        | "alt" | "altleft" | "alt-left" | "leftalt"
+        | "altright" | "alt-right" | "rightalt" | "altgraph" | "altgr"
+        | "super" | "meta" | "win" | "superleft" | "super-left" | "metaleft"
+        | "superright" | "super-right" | "metaright")
+}
+
+/// Восстанавливает на стороне гостя реальное состояние модификаторов.
+/// Порядок при отпускании обратный, чтобы Ctrl+Shift+F10 корректно завершался.
+fn sync_modifiers(
+    current: &mut Modifiers,
+    requested: Modifiers,
+    out: &mut Vec<Input>,
+) {
+    for (old, new, symbol) in [
+        (current.platform, requested.platform, 0xffeb),
+        (current.alt, requested.alt, 0xffe9),
+        (current.control, requested.control, 0xffe3),
+        (current.shift, requested.shift, 0xffe1),
+    ] {
+        if old && !new {
+            out.push(Input::Key { keysym: symbol, down: false });
+        }
+    }
+    for (old, new, symbol) in [
+        (current.shift, requested.shift, 0xffe1),
+        (current.control, requested.control, 0xffe3),
+        (current.alt, requested.alt, 0xffe9),
+        (current.platform, requested.platform, 0xffeb),
+    ] {
+        if !old && new {
+            out.push(Input::Key { keysym: symbol, down: true });
+        }
+    }
+    *current = requested;
+}
+
+/// Превращает один GPUI Keystroke в упорядоченные RFB события.
+/// Не допускает дублирования Shift/Control при отдельном событии модификатора.
+fn keyboard_events(current: &mut Modifiers, stroke: &Keystroke, down: bool) -> Vec<Input> {
+    let mut out = Vec::new();
+    if down {
+        sync_modifiers(current, stroke.modifiers, &mut out);
+    }
+    if !modifier_key(stroke.key.as_str()) {
+        // key_char учитывает раскладку, но при горячих клавишах нужна
+        // физическая клавиша, иначе Ctrl+C может отправить Unicode-символ.
+        let name = if stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.platform {
+            stroke.key.as_str()
+        } else {
+            stroke.key_char.as_deref().unwrap_or(&stroke.key)
+        };
+        if let Some(symbol) = keysym(name).or_else(|| keysym(&stroke.key)) {
+            out.push(Input::Key { keysym: symbol, down });
+        }
+    }
+    if !down {
+        sync_modifiers(current, stroke.modifiers, &mut out);
+    }
+    out
+}
+
+/// Превращает точные дельты трекпада или линии колеса в RFB press/release.
+///
+/// В GPUI положительная Y соответствует прокрутке вверх. Событие колеса
+/// RFB — временный бит маски, после каждого шага обязательно снимаемый.
+fn scroll_inputs(
+    delta: ScrollDelta,
+    remainder: &mut (f32, f32),
+    held_buttons: u8,
+    position: (u16, u16),
+) -> Vec<Input> {
+    let (dx, dy) = match delta {
+        ScrollDelta::Lines(point) => (point.x, point.y),
+        ScrollDelta::Pixels(point) => (f32::from(point.x) / 60.0, f32::from(point.y) / 60.0),
+    };
+    // Урезаем очень большие дельты: один пакет ввода не должен
+    // блокировать следующие нажатия клавиш в очереди RFB.
+    remainder.0 = (remainder.0 + dx.clamp(-32.0, 32.0)).clamp(-32.0, 32.0);
+    remainder.1 = (remainder.1 + dy.clamp(-32.0, 32.0)).clamp(-32.0, 32.0);
+    let horizontal = remainder.0.trunc().clamp(-12.0, 12.0) as i32;
+    let vertical = remainder.1.trunc().clamp(-12.0, 12.0) as i32;
+    remainder.0 -= horizontal as f32;
+    remainder.1 -= vertical as f32;
+    let mut out = Vec::new();
+    for (steps, positive, negative) in [(vertical, 8u8, 16u8), (horizontal, 32u8, 64u8)] {
+        let wheel_bit = if steps > 0 { positive } else { negative };
+        for _ in 0..steps.unsigned_abs() {
+            out.push(Input::Button {
+                buttons: held_buttons | wheel_bit, x: position.0, y: position.1,
+            });
+            out.push(Input::Button {
+                buttons: held_buttons, x: position.0, y: position.1,
+            });
+        }
+    }
+    out
 }
 
 /// Возвращает RSS (физическую память процесса) в МиБ для Linux.
@@ -398,10 +532,10 @@ impl Render for NativeViewer {
             .flex_col()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, _, _| {
-                viewer.key(&event.keystroke.key, true);
+                viewer.key_event(&event.keystroke, true);
             }))
             .on_key_up(cx.listener(|viewer, event: &KeyUpEvent, _, _| {
-                viewer.key(&event.keystroke.key, false);
+                viewer.key_event(&event.keystroke, false);
             }))
             .child(
                 div()
@@ -432,6 +566,9 @@ impl Render for NativeViewer {
                     .justify_center()
                     .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, _| {
                         viewer.pointer(f32::from(event.position.x), f32::from(event.position.y));
+                    }))
+                    .on_scroll_wheel(cx.listener(|viewer, event: &ScrollWheelEvent, _, _| {
+                        viewer.scroll(event);
                     }))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -610,6 +747,63 @@ mod tests {
             })
             .is_none()
         );
+    }
+
+    #[test]
+    fn shift_f10_sends_modifier_before_function_key() {
+        let mut current = Modifiers::none();
+        let pressed = Keystroke {
+            key: "f10".into(), key_char: None, modifiers: Modifiers::shift(),
+        };
+        let down = keyboard_events(&mut current, &pressed, true);
+        assert!(matches!(down.as_slice(), [
+            Input::Key { keysym: 0xffe1, down: true },
+            Input::Key { keysym: 0xffc7, down: true },
+        ]));
+        let released = Keystroke { modifiers: Modifiers::none(), ..pressed };
+        let up = keyboard_events(&mut current, &released, false);
+        assert!(matches!(up.as_slice(), [
+            Input::Key { keysym: 0xffc7, down: false },
+            Input::Key { keysym: 0xffe1, down: false },
+        ]));
+    }
+
+    #[test]
+    fn ctrl_c_is_not_sent_as_unicode_character() {
+        let mut current = Modifiers::none();
+        let key = Keystroke {
+            key: "c".into(), key_char: Some("с".into()), modifiers: Modifiers::control(),
+        };
+        let down = keyboard_events(&mut current, &key, true);
+        assert!(matches!(down.as_slice(), [
+            Input::Key { keysym: 0xffe3, down: true },
+            Input::Key { keysym: 0x63, down: true },
+        ]));
+    }
+
+    #[test]
+    fn mouse_wheel_emits_press_release_without_losing_held_click() {
+        let mut remainder = (0.0, 0.0);
+        let events = scroll_inputs(
+            ScrollDelta::Lines(gpui::point(0.0, -2.0)), &mut remainder, 1, (100, 200),
+        );
+        assert_eq!(events.len(), 4);
+        assert!(matches!(events[0], Input::Button { buttons: 17, x: 100, y: 200 }));
+        assert!(matches!(events[1], Input::Button { buttons: 1, x: 100, y: 200 }));
+        assert_eq!(remainder, (0.0, 0.0));
+    }
+
+    #[test]
+    fn precise_wheel_accumulates_small_steps() {
+        let mut remainder = (0.0, 0.0);
+        assert!(scroll_inputs(
+            ScrollDelta::Pixels(gpui::point(px(0.), px(20.))),
+            &mut remainder, 0, (1, 1),
+        ).is_empty());
+        assert_eq!(scroll_inputs(
+            ScrollDelta::Pixels(gpui::point(px(0.), px(40.))),
+            &mut remainder, 0, (1, 1),
+        ).len(), 2);
     }
 
     #[test]
