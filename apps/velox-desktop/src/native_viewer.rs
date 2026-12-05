@@ -107,7 +107,7 @@ pub struct NativeViewer {
     /// Фактически отправленные гостю модификаторы, отдельно от GPUI.
     sent_modifiers: Modifiers,
     /// Физические клавиши, нажатые в госте: отпускаются при выходе мыши.
-    pressed_keys: BTreeMap<String, u32>,
+    pressed_keys: BTreeMap<String, (u32, Option<u32>)>,
     /// Захват обычного ввода ограничен видимой областью гостевого экрана.
     guest_hovered: bool,
     /// Диагностика фактического получения GPUI событий колеса.
@@ -256,16 +256,15 @@ impl NativeViewer {
 
     /// Отпускает физические клавиши и модификаторы при потере захвата.
     fn release_guest_input(&mut self) {
-        for (_, symbol) in std::mem::take(&mut self.pressed_keys) {
-            self.transport.send(Input::Key {
-                keysym: symbol,
-                down: false,
-            });
+        for (_, (symbol, scancode)) in std::mem::take(&mut self.pressed_keys) {
+            self.transport.send_key(symbol, scancode, false);
         }
         let mut releases = Vec::new();
         sync_modifiers(&mut self.sent_modifiers, Modifiers::none(), &mut releases);
         for event in releases {
-            self.transport.send(event);
+            if let Input::Key { keysym, down } = event {
+                self.transport.send_key(keysym, xt_scancode("", keysym), down);
+            }
         }
         if self.buttons != 0 {
             self.buttons = 0;
@@ -321,23 +320,22 @@ impl NativeViewer {
     /// создаём явно, в том числе для Shift+F10 и Ctrl+Alt+Del.
     fn key_event(&mut self, stroke: &Keystroke, down: bool) {
         let events = keyboard_events(&mut self.sent_modifiers, stroke, down);
+        let physical_name = physical_key_name(&stroke.key);
         for event in events {
-            match event {
-                Input::Key { keysym, down } if !modifier_key(&stroke.key) => {
-                    // На KeyUp раскладка/Shift могли уже измениться.
-                    // Освобождаем именно keysym нажатия этой физической клавиши.
-                    let symbol = if down {
-                        self.pressed_keys.insert(stroke.key.clone(), keysym);
-                        keysym
+            if let Input::Key { keysym, down } = event {
+                if modifier_key(&stroke.key) || is_modifier_keysym(keysym) {
+                    self.transport.send_key(keysym, xt_scancode("", keysym), down);
+                } else {
+                    let (symbol, code) = if down {
+                        let code = xt_scancode(&physical_name, keysym);
+                        self.pressed_keys.insert(physical_name.clone(), (keysym, code));
+                        (keysym, code)
                     } else {
-                        self.pressed_keys.remove(&stroke.key).unwrap_or(keysym)
+                        self.pressed_keys.remove(&physical_name)
+                            .unwrap_or((keysym, xt_scancode(&physical_name, keysym)))
                     };
-                    self.transport.send(Input::Key {
-                        keysym: symbol,
-                        down,
-                    });
+                    self.transport.send_key(symbol, code, down);
                 }
-                event => self.transport.send(event),
             }
         }
     }
@@ -347,13 +345,10 @@ impl NativeViewer {
     fn send_shortcut(&mut self, keys: &[u32]) {
         self.release_guest_input();
         for &keysym in keys {
-            self.transport.send(Input::Key { keysym, down: true });
+            self.transport.send_key(keysym, xt_scancode("", keysym), true);
         }
         for &keysym in keys.iter().rev() {
-            self.transport.send(Input::Key {
-                keysym,
-                down: false,
-            });
+            self.transport.send_key(keysym, xt_scancode("", keysym), false);
         }
     }
 
