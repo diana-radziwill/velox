@@ -98,7 +98,7 @@ pub fn build_windows_command(
         "-device".into(),
         "ide-cd,drive=installer,bus=sata.1".into(),
         "-boot".into(),
-        "order=c,menu=on".into(),
+        "order=cd,menu=on".into(),
         "-vga".into(),
         "std".into(),
         "-device".into(),
