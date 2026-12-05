@@ -680,11 +680,16 @@ impl Render for NativeViewer {
             .flex_col()
             .track_focus(&self.focus)
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, window, cx| {
+                let previously_hovered = viewer.guest_hovered;
                 viewer.update_hover(f32::from(event.position.x), f32::from(event.position.y));
-                if viewer.guest_hovered && window.is_window_active() {
+                if viewer.guest_hovered && !previously_hovered && window.is_window_active() {
                     viewer.focus.focus(window);
                 }
-                cx.notify();
+                // Движения мыши уже отправляются в RFB отдельно; не
+                // перерисовываем весь GPUI Viewer на каждом MouseMove.
+                if previously_hovered != viewer.guest_hovered {
+                    cx.notify();
+                }
             }))
             // На корне: изображение GPUI перекрывало hitbox слушателя
             // колеса внутри framebuffer, поэтому обработчик не вызывался.
