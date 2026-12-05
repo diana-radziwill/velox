@@ -890,6 +890,30 @@ impl Render for NativeViewer {
                     )
                     .child(
                         div()
+                            .id("shortcut-alt-shift")
+                            .p_1()
+                            .border_1()
+                            .border_color(rgb(0x59677b))
+                            .cursor_pointer()
+                            .child("Alt+Shift")
+                            .on_click(cx.listener(|viewer, _, _, _| {
+                                viewer.send_shortcut(&[0xffe9, 0xffe1]);
+                            }))
+                    )
+                    .child(
+                        div()
+                            .id("shortcut-win-space")
+                            .p_1()
+                            .border_1()
+                            .border_color(rgb(0x59677b))
+                            .cursor_pointer()
+                            .child("Win+Space")
+                            .on_click(cx.listener(|viewer, _, _, _| {
+                                viewer.send_shortcut(&[0xffeb, 0x20]);
+                            }))
+                    )
+                    .child(
+                        div()
                             .id("shortcut-ctrl-alt-del")
                             .p_1()
                             .border_1()
