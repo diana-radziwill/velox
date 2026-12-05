@@ -13,8 +13,11 @@ const MAGIC: [u8; 4] = *b"VGP1";
 /// Явный маркер расширения в совместимом HelloAck.
 pub const SESSION_EXTENSION: &str = "+session1";
 pub const CLIPBOARD_EXTENSION: &str = "+clip1";
+pub const DISPLAY_EXTENSION: &str = "+display1";
 
 pub mod clipboard;
+pub mod display;
+use display::{DisplayRequest, DisplayResult};
 
 /// Состояние локального канала; не означает разблокированный рабочий стол.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +39,8 @@ pub enum Message {
     ClipboardSync(Option<String>),
     ClipboardState(Option<String>),
     ClipboardOff,
+    DisplayExchange(Option<DisplayRequest>),
+    DisplayReply(Option<DisplayResult>),
 }
 
 /// Запрос и ответ используют одинаковый ненулевой идентификатор.
@@ -66,6 +71,7 @@ fn valid_version(version: &str) -> bool {
 pub fn write_frame(writer: &mut impl Write, frame: &Frame) -> io::Result<()> {
     let mut session_body = [0_u8; 5];
     let mut clip_body = Vec::new();
+    let mut display_body = [0_u8; 9];
     let (kind, body): (u32, &[u8]) = match &frame.message {
         Message::Hello => (1, &[]),
         Message::HelloAck { agent_version } if valid_version(agent_version) => {
@@ -106,6 +112,23 @@ pub fn write_frame(writer: &mut impl Write, frame: &Frame) -> io::Result<()> {
             )
         }
         Message::ClipboardOff => (9, &[]),
+        Message::DisplayExchange(None) => (10, &[]),
+        Message::DisplayReply(None) => (11, &[]),
+        Message::DisplayExchange(Some(value)) if value.valid() => {
+            display_body[..4].copy_from_slice(&value.serial.to_be_bytes());
+            display_body[4..6].copy_from_slice(&value.width.to_be_bytes());
+            display_body[6..8].copy_from_slice(&value.height.to_be_bytes());
+            display_body[8] = u8::from(value.nearest);
+            (10, &display_body)
+        }
+        Message::DisplayReply(Some(value)) if value.valid() => {
+            display_body[..4].copy_from_slice(&value.serial.to_be_bytes());
+            display_body[4..6].copy_from_slice(&value.width.to_be_bytes());
+            display_body[6..8].copy_from_slice(&value.height.to_be_bytes());
+            display_body[8] = value.code;
+            (11, &display_body)
+        }
+        Message::DisplayExchange(_) | Message::DisplayReply(_) => return Err(invalid()),
     };
     if frame.request_id == 0 {
         return Err(invalid());
@@ -140,7 +163,7 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
         || length > MAX_PAYLOAD
         || !matches!(
             (kind, length),
-            (1 | 3 | 4 | 5 | 9, 0) | (2, 1..=MAX_VERSION) | (6, 5) | (7 | 8, 1..=MAX_PAYLOAD)
+            (1 | 3 | 4 | 5 | 9, 0) | (2, 1..=MAX_VERSION) | (6, 5) | (7 | 8, 1..=MAX_PAYLOAD) | (10 | 11, 0 | 9)
         )
     {
         return Err(invalid());
@@ -189,6 +212,22 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
             }
         }
         9 => Message::ClipboardOff,
+        10 if length == 0 => Message::DisplayExchange(None),
+        11 if length == 0 => Message::DisplayReply(None),
+        10 | 11 => {
+            let serial = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
+            let width = u16::from_be_bytes([body[4], body[5]]);
+            let height = u16::from_be_bytes([body[6], body[7]]);
+            if kind == 10 {
+                let request = DisplayRequest { serial, width, height, nearest: body[8] == 1 };
+                if body[8] > 1 || !request.valid() { return Err(invalid()); }
+                Message::DisplayExchange(Some(request))
+            } else {
+                let result = DisplayResult { serial, width, height, code: body[8] };
+                if !result.valid() { return Err(invalid()); }
+                Message::DisplayReply(Some(result))
+            }
+        }
         _ => return Err(invalid()),
     };
     Ok(Frame {
@@ -253,6 +292,21 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn display_roundtrip_and_bounds() {
+        for message in [
+            Message::DisplayExchange(Some(DisplayRequest { serial: 9, width: 1280, height: 800, nearest: true })),
+            Message::DisplayReply(Some(DisplayResult { serial: 9, width: 1280, height: 800, code: 1 })),
+            Message::DisplayReply(None),
+        ] {
+            let frame = Frame { request_id: 1, message };
+            let mut data = Vec::new();
+            write_frame(&mut data, &frame).unwrap();
+            assert_eq!(read_frame(&mut data.as_slice()).unwrap(), frame);
+        }
+        assert!(write_frame(&mut Vec::new(), &Frame { request_id: 1, message: Message::DisplayExchange(Some(DisplayRequest { serial: 9, width: 5000, height: 800, nearest: false })) }).is_err());
     }
 
     #[test]

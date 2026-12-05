@@ -188,3 +188,9 @@ Guest Agent Connectivity Foundation подтверждён на Windows 11 / Oma
 - [x] Guest Service и Session Agent подключились на реальной Windows 11 (подтверждено пользователем после исправления доступа Named Pipe).
 - [ ] Экспериментальный Unicode clipboard (8 KiB, opt-in, выбранная ВМ, lease, без логирования): реализован, требуется практическая проверка в обе стороны.
 - [ ] Настройки направлений, события Wayland, явное управление конфликтами и ACK применения, большие сообщения/изображения/файлы.
+
+### Dynamic Display MVP
+- [x] Clipboard: пользователь подтвердил передачу кириллицы и текста в обе стороны на Windows 11 / Omarchy.
+- [ ] Display extension +display1, запрос через Session Agent, выбор поддерживаемого Windows режима, Windows ACK и проверка размера RFB; реализовано, требуется практическая проверка.
+- [ ] Viewer Fit, Dynamic, Pixel Perfect, Fixed presets, fullscreen; реализовано, требуется проверка геометрии, DPI и захвата ввода.
+- [ ] Произвольные разрешения через собственный/подходящий WDDM драйвер, Windows DPI и несколько мониторов — отдельные задачи.

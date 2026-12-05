@@ -3,11 +3,14 @@
 //! Получает кадры от локального RFB transport, без remote-viewer.
 //! Принимает BGRA8 кадры и передаёт их GPUI без PNG encode/decode.
 
+mod display;
 mod keyboard;
 mod side_mouse;
 mod wayland_input;
 
-use crate::rfb::{Event, Frame, Input, ResizeStatus, Viewer};
+use crate::rfb::{Event, Frame, Input, Viewer};
+use crate::ui::theme::{button, CYAN, MUTED, TEXT};
+use display::{Control, Mode};
 use crate::ui::capture::CaptureIndicator;
 use gpui::{
     App, Bounds, Context, CursorStyle, Entity, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
@@ -23,8 +26,8 @@ use wayland_input::WaylandKeyboard;
 
 const VIEWPORT_MARGIN: f32 = 24.0;
 const HEADER_HEIGHT: f32 = 68.0;
-/// Заголовок встроенного Viewer: две строки диагностики с вертикальным запасом.
-const EMBEDDED_HEADER_HEIGHT: f32 = 44.0;
+/// Заголовок: режимы отображения и две строки диагностики.
+const EMBEDDED_HEADER_HEIGHT: f32 = 64.0;
 const FOOTER_HEIGHT: f32 = 24.0;
 
 /// Подтверждённое состояние захвата, независимо от отображения и кадров.
@@ -76,7 +79,13 @@ impl Viewport {
         (w & !1, h & !1)
     }
 
+    /// Масштаб Fit, общий для изображения и ввода.
+    fn fit_scale(self, guest_width: u16, guest_height: u16) -> f32 {
+        (self.width / f32::from(guest_width.max(1))).min(self.height / f32::from(guest_height.max(1)))
+    }
+
     /// Преобразует координаты окна в координаты гостя, исключая letterbox-поля.
+    #[cfg(test)]
     fn guest_position(
         self,
         x: f32,
@@ -84,11 +93,15 @@ impl Viewport {
         guest_width: u16,
         guest_height: u16,
     ) -> Option<(u16, u16)> {
-        if guest_width == 0 || guest_height == 0 {
+        self.guest_position_scaled(x, y, guest_width, guest_height, self.fit_scale(guest_width, guest_height))
+    }
+
+    /// Учитывает центрированное изображение, crop и DPI для Pixel Perfect.
+    fn guest_position_scaled(self, x: f32, y: f32, guest_width: u16, guest_height: u16, scale: f32) -> Option<(u16, u16)> {
+        if guest_width == 0 || guest_height == 0 || scale <= 0.0
+            || x < self.left || y < self.top || x >= self.left + self.width || y >= self.top + self.height {
             return None;
         }
-        let scale =
-            (self.width / f32::from(guest_width)).min(self.height / f32::from(guest_height));
         let content_width = f32::from(guest_width) * scale;
         let content_height = f32::from(guest_height) * scale;
         let left = self.left + (self.width - content_width) / 2.0;
@@ -155,6 +168,8 @@ pub struct NativeViewer {
     resize_changed_at: Instant,
     pending_resolution: Option<(u16, u16)>,
     last_requested_resolution: Option<(u16, u16)>,
+    display: Control,
+    image_scale: f32,
     status: String,
     metrics_started: Instant,
     received_at_start: u64,
@@ -189,6 +204,9 @@ impl NativeViewer {
                                     let delivery_ms = frame.published_at.elapsed().as_secs_f64() * 1000.0;
                                     let copy_ms = frame.copy_duration.as_secs_f64() * 1000.0;
                                     if let Some(image) = render_image(frame) {
+                                        if (viewer.width, viewer.height) != (width, height) {
+                                            viewer.release_guest_input();
+                                        }
                                         viewer.width = width;
                                         viewer.height = height;
                                         if let Some(previous) = viewer.image.replace(image) {
@@ -208,16 +226,17 @@ impl NativeViewer {
                             cx.notify();
                         }
                         viewer.sync_capture_indicator(cx);
-                        // После окончания drag-resize отправляем только один запрос.
-                        if let Some((width, height)) = viewer.pending_resolution {
-                            if viewer.resize_changed_at.elapsed() >= Duration::from_millis(700) {
-                                viewer.pending_resolution = None;
-                                if viewer.width > 0 && viewer.height > 0
-                                    && (viewer.width, viewer.height) != (width, height)
-                                    && viewer.last_requested_resolution != Some((width, height))
-                                    && viewer.transport.request_resize(width, height)
-                                {
-                                    viewer.last_requested_resolution = Some((width, height));
+                        // Debounce: не отправляем запросы на каждом пикселе drag-resize.
+                        if !viewer.display.busy
+                            && let Some(target) = viewer.pending_resolution
+                            && viewer.resize_changed_at.elapsed() >= Duration::from_millis(700)
+                            && viewer.width > 0 && viewer.height > 0
+                        {
+                            viewer.pending_resolution = None;
+                            if viewer.last_requested_resolution != Some(target) {
+                                viewer.last_requested_resolution = Some(target);
+                                if (viewer.width, viewer.height) != target {
+                                    viewer.request_display(target, cx);
                                 }
                             }
                         }
@@ -229,12 +248,7 @@ impl NativeViewer {
                             let source_fps =
                                 received.saturating_sub(viewer.received_at_start) as f64 / elapsed;
                             let viewer_fps = f64::from(viewer.viewer_frames) / elapsed;
-                            let resolution_status = match viewer.transport.resize_status() {
-                                Some(ResizeStatus::Requested(w, h)) => format!(" · размер {w}×{h}: запрос"),
-                                Some(ResizeStatus::Rejected(w, h)) => format!(" · размер {w}×{h}: отклонён"),
-                                Some(ResizeStatus::Applied(w, h)) => format!(" · размер {w}×{h}: принят"),
-                                None => String::new(),
-                            };
+                            let resolution_status = viewer.display.status((viewer.width, viewer.height));
                             let process_memory = process_rss_mib()
                                 .map(|mib| format!(" · RAM {mib} МиБ"))
                                 .unwrap_or_default();
@@ -281,6 +295,8 @@ impl NativeViewer {
             resize_changed_at: Instant::now(),
             pending_resolution: None,
             last_requested_resolution: None,
+            display: Control::default(),
+            image_scale: 1.0,
             status: "Подключение к видеоканалу…".into(),
             metrics_started: Instant::now(),
             received_at_start: 0,
@@ -289,6 +305,34 @@ impl NativeViewer {
             last_copy_ms: 0.0,
             disconnected: false,
         }
+    }
+
+    /// Меняет только режим отображения; Fit/Pixel не меняют Windows.
+    fn select_display(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.release_guest_input();
+        self.display.select(mode);
+        self.pending_resolution = None;
+        self.last_requested_resolution = None;
+        cx.notify();
+    }
+
+    /// Отправляет единственное задание, не удерживая UI; ответ старого режима игнорируется.
+    fn request_display(&mut self, target: (u16, u16), cx: &mut Context<Self>) {
+        self.display.busy = true;
+        self.display.outcome = None;
+        let epoch = self.display.epoch;
+        let nearest = self.display.mode == Mode::Dynamic;
+        let id = self.title.clone();
+        cx.spawn(async move |this, cx| {
+            let result = display::request(cx, id, target, nearest).await;
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.display.busy = false;
+                if viewer.display.epoch == epoch {
+                    viewer.display.outcome = Some(result);
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     /// Устанавливает точную область вложенного Viewer в координатах окна.
@@ -367,7 +411,7 @@ impl NativeViewer {
 
     /// Точка ввода рассчитывается по последней реально отрисованной геометрии.
     fn guest_position(&self, x: f32, y: f32) -> Option<(u16, u16)> {
-        self.viewport.guest_position(x, y, self.width, self.height)
+        self.viewport.guest_position_scaled(x, y, self.width, self.height, self.image_scale)
     }
 
     /// Включает захват при наведении на изображение, снимает при уходе.
@@ -992,13 +1036,25 @@ impl Render for NativeViewer {
         } else {
             Viewport::from_window(width, height)
         };
-        if (viewport.width - self.viewport.width).abs() >= 2.0
-            || (viewport.height - self.viewport.height).abs() >= 2.0
-        {
+        let dpi = window.scale_factor().max(0.5);
+        let physical = Viewport { width: viewport.width * dpi, height: viewport.height * dpi, ..viewport };
+        let target = self.display.target(physical.requested_resolution());
+        if target != self.last_requested_resolution && target != self.pending_resolution {
             self.resize_changed_at = Instant::now();
-            self.pending_resolution = Some(viewport.requested_resolution());
+            self.pending_resolution = target;
+        }
+        // Если drag вернулся к последнему запросу, отменяем промежуточный target.
+        if target == self.last_requested_resolution {
+            self.pending_resolution = None;
         }
         self.viewport = viewport;
+        self.image_scale = if self.display.mode == Mode::Pixel {
+            1.0 / dpi
+        } else {
+            viewport.fit_scale(self.width, self.height)
+        };
+        let image_width = f32::from(self.width) * self.image_scale;
+        let image_height = f32::from(self.height) * self.image_scale;
         if (gpui_active || native_active) && !self.disconnected {
             let position = window.mouse_position();
             self.update_hover(f32::from(position.x), f32::from(position.y));
@@ -1007,6 +1063,8 @@ impl Render for NativeViewer {
         self.sync_capture_indicator(cx);
         let image = self.image.clone();
         let title = self.title.clone();
+        let mode = self.display.mode;
+        let (fixed_w, fixed_h) = self.display.fixed_size();
         let (key_down, key_up, key_errors) = self.transport.keyboard_writes();
         let status = format!(
             "XT:{} · {} · TX {key_down}/{key_up} err {key_errors} · колесо {}/{} · {}",
@@ -1078,18 +1136,30 @@ impl Render for NativeViewer {
                     .flex_shrink_0()
                     .px_2()
                     .flex()
-                    .gap_3()
-                    .items_center()
+                    .flex_col()
+                    .gap_1()
                     .overflow_hidden()
                     .child(
                         div()
+                            .h(px(26.))
                             .flex_shrink_0()
-                            .text_color(rgb(0xe9eff9))
-                            .child(format!("Velox Viewer — {title}")),
+                            .flex()
+                            .gap_1()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_color(rgb(TEXT)).child(format!("Viewer — {title}")))
+                            .child(button("display-fit", "fit", if mode == Mode::Fit { CYAN } else { MUTED }, true, cx, |view, _, _, cx| view.select_display(Mode::Fit, cx)))
+                            .child(button("display-dynamic", "dynamic", if mode == Mode::Dynamic { CYAN } else { MUTED }, true, cx, |view, _, _, cx| view.select_display(Mode::Dynamic, cx)))
+                            .child(button("display-pixel", "pixel", if mode == Mode::Pixel { CYAN } else { MUTED }, true, cx, |view, _, _, cx| view.select_display(Mode::Pixel, cx)))
+                            .child(button("display-fixed", format!("fixed {fixed_w}×{fixed_h}"), if mode == Mode::Fixed { CYAN } else { MUTED }, true, cx, |view, _, _, cx| view.select_display(Mode::Fixed, cx)))
+                            .child(button("display-fullscreen", if window.is_fullscreen() { "exit full" } else { "fullscreen" }, TEXT, true, cx, |view, _, window, cx| {
+                                view.release_guest_input();
+                                window.toggle_fullscreen();
+                                cx.notify();
+                            })),
                     )
                     .child(
                         div()
-                            .flex_1()
                             .min_w(px(0.))
                             .overflow_hidden()
                             .text_size(px(11.))
@@ -1105,6 +1175,7 @@ impl Render for NativeViewer {
                     .w(px(viewport.width))
                     .h(px(viewport.height))
                     .bg(rgb(0x000000))
+                    .overflow_hidden()
                     .id("guest-framebuffer")
                     // Не показываем второй курсор поверх курсора Windows.
                     .cursor(CursorStyle::None)
@@ -1162,8 +1233,9 @@ impl Render for NativeViewer {
                     .when_some(image, |panel, image| {
                         panel.child(
                             img(image)
-                                .w(px(viewport.width))
-                                .h(px(viewport.height))
+                                .w(px(image_width))
+                                .h(px(image_height))
+                                .flex_shrink_0()
                                 .object_fit(ObjectFit::Contain),
                         )
                     }),
@@ -1253,20 +1325,28 @@ mod tests {
     }
 
     #[test]
-    fn embedded_viewport_reclaims_shortcut_panel_space() {
+    fn embedded_viewport_reserves_display_controls() {
         let viewport = Viewport::from_region(250.0, 94.0, 800.0, 562.0, EMBEDDED_HEADER_HEIGHT);
-        assert_eq!((viewport.left, viewport.top), (250.0, 138.0));
-        assert_eq!((viewport.width, viewport.height), (800.0, 518.0));
-        assert_eq!(viewport.guest_position(650.0, 137.0, 800, 518), None);
+        assert_eq!((viewport.left, viewport.top), (250.0, 158.0));
+        assert_eq!((viewport.width, viewport.height), (800.0, 498.0));
+        assert_eq!(viewport.guest_position(650.0, 157.0, 800, 498), None);
         assert_eq!(
-            viewport.guest_position(650.0, 138.0, 800, 518),
+            viewport.guest_position(650.0, 158.0, 800, 498),
             Some((400, 0))
         );
         assert_eq!(
-            viewport.guest_position(650.0, 655.0, 800, 518),
-            Some((400, 517))
+            viewport.guest_position(650.0, 655.0, 800, 498),
+            Some((400, 497))
         );
-        assert_eq!(viewport.guest_position(650.0, 656.0, 800, 518), None);
+        assert_eq!(viewport.guest_position(650.0, 656.0, 800, 498), None);
+    }
+
+    #[test]
+    fn pixel_mapping_crops_and_accounts_for_dpi() {
+        let viewport = Viewport { left: 10.0, top: 20.0, width: 400.0, height: 300.0 };
+        assert_eq!(viewport.guest_position_scaled(210.0, 170.0, 1280, 800, 0.5), Some((640, 400)));
+        assert_eq!(viewport.guest_position_scaled(9.0, 170.0, 1280, 800, 0.5), None);
+        assert_eq!(viewport.guest_position_scaled(10.0, 20.0, 1280, 800, 0.5), Some((240, 100)));
     }
 
     #[test]

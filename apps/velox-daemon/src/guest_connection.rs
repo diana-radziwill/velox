@@ -1,6 +1,7 @@
 //! Фоновый VGP-канал одной Windows-сессии. IPC не ждёт гостевой ОС.
 
 use crate::clipboard::Clipboard;
+use crate::display::Display;
 use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::os::unix::net::UnixStream;
@@ -12,7 +13,7 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 use velox_protocol::{
-    CLIPBOARD_EXTENSION, Frame, Message, SESSION_EXTENSION, SessionStatus, VERSION, read_frame,
+    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, Message, SESSION_EXTENSION, SessionStatus, VERSION, read_frame,
     write_frame,
 };
 
@@ -35,6 +36,7 @@ pub struct GuestConnection {
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
     clipboard: Arc<Mutex<Clipboard>>,
+    display: Arc<Mutex<Display>>,
 }
 
 impl GuestConnection {
@@ -44,18 +46,21 @@ impl GuestConnection {
         let status = Arc::new(Mutex::new(Status::Waiting));
         let clipboard = Arc::new(Mutex::new(Clipboard::default()));
         let worker_clipboard = Arc::clone(&clipboard);
+        let display = Arc::new(Mutex::new(Display::default()));
+        let worker_display = Arc::clone(&display);
         let worker_stop = Arc::clone(&stop);
         let worker_status = Arc::clone(&status);
         thread::spawn(move || {
             while !worker_stop.load(Ordering::Acquire) {
                 if let Ok(mut stream) = UnixStream::connect(&path) {
                     let _ =
-                        run_session(&mut stream, &worker_stop, &worker_status, &worker_clipboard);
+                        run_session(&mut stream, &worker_stop, &worker_status, &worker_clipboard, &worker_display);
                 }
                 worker_clipboard
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .revoke(None);
+                worker_display.lock().unwrap_or_else(|e| e.into_inner()).cancel();
                 set_status(&worker_status, Status::Waiting);
                 wait(&worker_stop, INTERVAL);
             }
@@ -64,6 +69,7 @@ impl GuestConnection {
             stop,
             status,
             clipboard,
+            display,
         }
     }
 
@@ -94,6 +100,23 @@ impl GuestConnection {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .revoke(owner);
+    }
+
+    /// Запрашивает режим только при подтверждённой интерактивной сессии.
+    pub fn request_display(&self, width: u16, height: u16, nearest: bool) -> Result<u32, String> {
+        let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        let Status::Connected { agent_version, session: Some(SessionStatus::Connected(session)), .. } = &*status else {
+            return Err("Session Agent unavailable".into());
+        };
+        if !agent_version.contains(DISPLAY_EXTENSION) {
+            return Err("Display extension unavailable; update Guest Tools".into());
+        }
+        self.display.lock().unwrap_or_else(|e| e.into_inner()).queue(width, height, nearest, *session)
+    }
+
+    /// Снимок результата по serial, не блокирует UI на VGP.
+    pub fn display_status(&self, serial: u32) -> Value {
+        self.display.lock().unwrap_or_else(|e| e.into_inner()).snapshot(serial)
     }
 
     /// Возвращает только подтверждённое handshake/heartbeat состояние.
@@ -196,12 +219,14 @@ fn run_session(
     stop: &AtomicBool,
     status: &Mutex<Status>,
     clipboard: &Mutex<Clipboard>,
+    display: &Mutex<Display>,
 ) -> io::Result<()> {
     let Message::HelloAck { agent_version } = exchange(stream, stop, 1, Message::Hello)? else {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "VGP HelloAck"));
     };
     let supports_session = agent_version.ends_with(SESSION_EXTENSION);
     let supports_clipboard = agent_version.contains(CLIPBOARD_EXTENSION);
+    let supports_display = agent_version.contains(DISPLAY_EXTENSION);
     let mut previous_session = None;
     let mut id = 2_u32;
     while !stop.load(Ordering::Acquire) {
@@ -260,6 +285,17 @@ fn run_session(
                         "VGP clipboard reply",
                     ));
                 }
+            }
+            id = id.checked_add(1).unwrap_or(2);
+        }
+        if supports_display {
+            let session_id = match session { Some(SessionStatus::Connected(id)) => Some(id), _ => None };
+            let request = display.lock().unwrap_or_else(|e| e.into_inner()).next(session_id);
+            let Message::DisplayReply(result) = exchange(stream, stop, id, Message::DisplayExchange(request))? else {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "VGP display reply"));
+            };
+            if let Some(result) = result {
+                display.lock().unwrap_or_else(|e| e.into_inner()).accept(result);
             }
             id = id.checked_add(1).unwrap_or(2);
         }
@@ -329,6 +365,7 @@ mod tests {
             &AtomicBool::new(false),
             &status,
             &Mutex::new(Clipboard::default()),
+            &Mutex::new(Display::default()),
         );
         worker.join().unwrap();
         assert!(result.is_err());

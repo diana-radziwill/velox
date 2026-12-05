@@ -1,7 +1,7 @@
 //! Компактная оболочка Desktop. Состояние и IPC остаются в Desktop.
 pub(crate) mod capture;
 mod settings;
-mod theme;
+pub(crate) mod theme;
 
 use crate::{Desktop, ipc, vm_state};
 use gpui::{Context, IntoElement, MouseMoveEvent, Render, Window, div, prelude::*, px, rgb};
@@ -405,12 +405,15 @@ impl Render for Desktop {
             .find(|vm| Some(&vm.id) == self.selected.as_ref())
             .cloned();
         let size = window.viewport_size();
-        let region = (
+        let fullscreen_viewer = window.is_fullscreen() && self.embedded.is_some();
+        let region = if fullscreen_viewer {
+            (0.0, 0.0, f32::from(size.width), (f32::from(size.height) - STATUS).max(1.0))
+        } else { (
             SIDEBAR,
             TITLE + TOOLBAR + TABS,
             (f32::from(size.width) - SIDEBAR).max(1.0),
             (f32::from(size.height) - TITLE - TOOLBAR - TABS - STATUS).max(1.0),
-        );
+        ) };
         let embedded = self.embedded.as_ref().map(|(_, view)| view.clone());
         if let Some(view) = &embedded {
             view.update(cx, |viewer, cx| viewer.set_region(region, cx));
@@ -443,7 +446,7 @@ impl Render for Desktop {
                     });
                 }
             }))
-            .child(
+            .when(!fullscreen_viewer, |root| root.child(
                 div()
                     .h(px(TITLE))
                     .flex_shrink_0()
@@ -460,14 +463,13 @@ impl Render for Desktop {
                             .text_color(rgb(MUTED))
                             .child("Linux · KVM"),
                     ),
-            )
-            .child(self.toolbar(cx))
+            ).child(self.toolbar(cx)))
             .child(
                 div()
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
-                    .child(self.sidebar(cx))
+                    .when(!fullscreen_viewer, |row| row.child(self.sidebar(cx)))
                     .child(
                         div()
                             .flex_1()
@@ -475,7 +477,7 @@ impl Render for Desktop {
                             .min_h(px(0.))
                             .flex()
                             .flex_col()
-                            .child(
+                            .when(!fullscreen_viewer, |panel| panel.child(
                                 div()
                                     .h(px(TABS))
                                     .flex_shrink_0()
@@ -533,7 +535,7 @@ impl Render for Desktop {
                                             cx.notify();
                                         },
                                     )),
-                            )
+                            ))
                             .when_some(embedded, |p, view| p.child(view))
                             .when(self.embedded.is_none(), |p| {
                                 p.child(

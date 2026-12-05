@@ -6,6 +6,7 @@
 compile_error!("velox-daemon поддерживает только Linux");
 
 mod clipboard;
+mod display;
 mod guest_connection;
 mod supervisor;
 mod swtpm;
@@ -1049,6 +1050,29 @@ impl Store {
                 };
                 match self.supervisor.clipboard(id, owner, enabled, text) {
                     Ok(text) => json!({"ok": true, "text": text}),
+                    Err(error) => json!({"ok": false, "error": error}),
+                }
+            }
+            Some("vm-display-request" | "vm-display-status") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                if request["command"] == "vm-display-status" {
+                    let Some(serial) = request["serial"].as_u64().and_then(|n| u32::try_from(n).ok()) else {
+                        return json!({"ok": false, "error": "invalid display serial"});
+                    };
+                    return match self.supervisor.display_status(id, serial) {
+                        Ok(value) => json!({"ok": true, "display": value}),
+                        Err(error) => json!({"ok": false, "error": error}),
+                    };
+                }
+                let width = request["width"].as_u64().and_then(|n| u16::try_from(n).ok());
+                let height = request["height"].as_u64().and_then(|n| u16::try_from(n).ok());
+                let (Some(width), Some(height), Some(nearest)) = (width, height, request["nearest"].as_bool()) else {
+                    return json!({"ok": false, "error": "invalid display request"});
+                };
+                match self.supervisor.request_display(id, width, height, nearest) {
+                    Ok(serial) => json!({"ok": true, "serial": serial}),
                     Err(error) => json!({"ok": false, "error": error}),
                 }
             }

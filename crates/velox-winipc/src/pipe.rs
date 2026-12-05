@@ -10,7 +10,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use velox_protocol::{Frame, Message, read_frame, write_frame};
+use velox_protocol::{Frame, Message, display::{DisplayRequest, DisplayResult}, read_frame, write_frame};
 use windows_sys::Win32::{
     Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree},
     Security::{
@@ -35,6 +35,7 @@ use windows_sys::Win32::{
 const NAME: &str = r"\\.\pipe\Velox.SessionHeartbeat.v1";
 const HEARTBEAT: u8 = 1;
 const CLIPBOARD_HEARTBEAT: u8 = 2;
+const DISPLAY_HEARTBEAT: u8 = 3;
 const LEASE: Duration = Duration::from_secs(8);
 
 // SYSTEM владеет сервером. Клиенту доступны запись данных, атрибуты,
@@ -114,10 +115,11 @@ pub fn heartbeat() -> io::Result<()> {
 /// clipboard читается только после явного запроса от проверенного сервера.
 pub fn clipboard_heartbeat(
     handle: impl FnOnce(Option<Option<String>>) -> Option<String>,
+    display: impl FnOnce(DisplayRequest) -> DisplayResult,
 ) -> io::Result<()> {
     let mut pipe = open_client(CLIENT_ACCESS)?;
     verify_owner(&pipe)?;
-    pipe.write_all(&[CLIPBOARD_HEARTBEAT])?;
+    pipe.write_all(&[DISPLAY_HEARTBEAT])?;
     let request = read_frame(&mut PipeReader::new(pipe.as_raw_handle()))?;
     let message = match request.message {
         Message::ClipboardSync(text) => Message::ClipboardState(handle(Some(text))),
@@ -139,6 +141,11 @@ pub fn clipboard_heartbeat(
             message,
         },
     )?;
+    let request = read_frame(&mut PipeReader::new(pipe.as_raw_handle()))?;
+    let Message::DisplayExchange(value) = request.message else {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid display request"));
+    };
+    write_frame(&mut pipe, &Frame { request_id: request.request_id, message: Message::DisplayReply(value.map(display)) })?;
     thread::sleep(Duration::from_millis(200));
     Ok(())
 }
@@ -201,6 +208,8 @@ struct State {
     clip_lease: Option<(u32, Instant)>,
     to_guest: Option<String>,
     to_host: Option<String>,
+    display_pending: Option<(u32, Instant, DisplayRequest)>,
+    display_result: Option<(u32, DisplayResult)>,
 }
 
 /// Монитор с ограниченным состоянием; живёт в VGP worker, не в UI.
@@ -248,6 +257,22 @@ impl Monitor {
             state.to_host = None;
         }
         state.to_host.take()
+    }
+
+    /// Принимает последнее задание только для живой консольной сессии.
+    pub fn display(&self, request: Option<DisplayRequest>) -> Option<DisplayResult> {
+        let session = self.snapshot().flatten();
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(id) = session else {
+            state.display_pending = None;
+            state.display_result = None;
+            return request.map(|value| DisplayResult::failure(value.serial, 4));
+        };
+        if let Some(value) = request {
+            state.display_pending = Some((id, Instant::now(), value));
+            state.display_result = None;
+        }
+        state.display_result.take().filter(|(sid, _)| *sid == id).map(|(_, value)| value)
     }
 
     /// None означает отказ сервера; Some(None) — ожидание интерактивного клиента.
@@ -386,7 +411,7 @@ impl Server {
         let mut reader = PipeReader::new(raw);
         let mut byte = [0];
         if reader.read_exact(&mut byte).is_err()
-            || !matches!(byte[0], HEARTBEAT | CLIPBOARD_HEARTBEAT)
+            || !matches!(byte[0], HEARTBEAT | CLIPBOARD_HEARTBEAT | DISPLAY_HEARTBEAT)
         {
             report("Invalid or interrupted heartbeat");
             return;
@@ -394,10 +419,12 @@ impl Server {
         update(state, |s| {
             if s.last.is_some_and(|(id, _)| id != session) {
                 s.clear_clipboard();
+                s.display_pending = None;
+                s.display_result = None;
             }
             s.last = Some((session, Instant::now()));
         });
-        if byte[0] == CLIPBOARD_HEARTBEAT {
+        if matches!(byte[0], CLIPBOARD_HEARTBEAT | DISPLAY_HEARTBEAT) {
             let message = state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -430,6 +457,27 @@ impl Server {
                     report("Heartbeat accepted; clipboard exchange failed");
                     return;
                 }
+            }
+        }
+        if byte[0] == DISPLAY_HEARTBEAT {
+            // SAFETY: функция не принимает указатели.
+            let active = unsafe { WTSGetActiveConsoleSessionId() };
+            let request = state.lock().unwrap_or_else(|e| e.into_inner())
+                .display_pending.take()
+                .filter(|(id, at, _)| *id == session && session == active && at.elapsed() < LEASE)
+                .map(|(_, _, value)| value);
+            let result = write_frame(&mut &self.0, &Frame {
+                request_id: 2,
+                message: Message::DisplayExchange(request),
+            }).and_then(|_| read_frame(&mut PipeReader::new(raw)));
+            if let Some(request) = request {
+                let value = match result {
+                    Ok(Frame { request_id: 2, message: Message::DisplayReply(Some(value)) }) if value.serial == request.serial => value,
+                    _ => DisplayResult::failure(request.serial, 3),
+                };
+                update(state, |s| s.display_result = Some((session, value)));
+                report(&format!("Display request {}; result {} ({}x{})", value.serial, value.code, value.width, value.height));
+                return;
             }
         }
         report(&format!("Heartbeat accepted; session {session}"));

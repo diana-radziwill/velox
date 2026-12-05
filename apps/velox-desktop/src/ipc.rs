@@ -499,3 +499,25 @@ pub fn clipboard(
     }))?;
     Ok(reply["text"].as_str().map(str::to_owned))
 }
+
+/// Ставит один запрос дисплея в daemon, не ожидая Windows.
+pub fn request_display(id: &str, size: (u16, u16), nearest: bool) -> Result<u32, String> {
+    let reply = request_value(&json!({"command":"vm-display-request", "id":id, "width":size.0, "height":size.1, "nearest":nearest}))?;
+    reply["serial"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| "invalid display serial".into())
+}
+
+/// None — запрос ещё выполняется; Some — подтверждённый Windows режим.
+pub fn display_status(id: &str, serial: u32) -> Result<Option<(u16, u16)>, String> {
+    let reply = request_value(&json!({"command":"vm-display-status", "id":id, "serial":serial}))?;
+    let value = &reply["display"];
+    match value["status"].as_str() {
+        Some("queued" | "sent") => Ok(None),
+        Some("applied") => {
+            let w = value["width"].as_u64().and_then(|n| u16::try_from(n).ok());
+            let h = value["height"].as_u64().and_then(|n| u16::try_from(n).ok());
+            match (w,h) { (Some(w),Some(h)) if (640..=2560).contains(&w) && (480..=1600).contains(&h) => Ok(Some((w,h))), _ => Err("invalid display result".into()) }
+        }
+        Some(status) => Err(status.to_owned()),
+        None => Err("invalid display status".into()),
+    }
+}

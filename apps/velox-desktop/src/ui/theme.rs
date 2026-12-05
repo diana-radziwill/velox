@@ -1,27 +1,26 @@
 //! Общая палитра и компактные компоненты GPUI.
-use crate::Desktop;
 use gpui::{
     ClickEvent, Context, Div, ElementId, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
 
-pub(super) const BACKGROUND: u32 = 0x181818;
-pub(super) const SELECTED: u32 = 0x262626;
-pub(super) const STROKE: u32 = 0x353535;
-pub(super) const TEXT: u32 = 0xcacaca;
-pub(super) const MUTED: u32 = 0x858585;
-pub(super) const GREEN: u32 = 0x82c997;
-pub(super) const RED: u32 = 0xe48282;
-pub(super) const AMBER: u32 = 0xe0b36e;
-pub(super) const CYAN: u32 = 0x85b8d5;
+pub(crate) const BACKGROUND: u32 = 0x181818;
+pub(crate) const SELECTED: u32 = 0x262626;
+pub(crate) const STROKE: u32 = 0x353535;
+pub(crate) const TEXT: u32 = 0xcacaca;
+pub(crate) const MUTED: u32 = 0x858585;
+pub(crate) const GREEN: u32 = 0x82c997;
+pub(crate) const RED: u32 = 0xe48282;
+pub(crate) const AMBER: u32 = 0xe0b36e;
+pub(crate) const CYAN: u32 = 0x85b8d5;
 
 /// Прозрачная кнопка с цветной обводкой; отключённая не регистрирует action.
-pub(super) fn button(
+pub(crate) fn button<T: 'static>(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     color: u32,
     enabled: bool,
-    cx: &mut Context<Desktop>,
-    action: impl Fn(&mut Desktop, &ClickEvent, &mut Window, &mut Context<Desktop>) + 'static,
+    cx: &mut Context<T>,
+    action: impl Fn(&mut T, &ClickEvent, &mut Window, &mut Context<Desktop>) + 'static,
 ) -> Stateful<Div> {
     div()
         .id(id)
@@ -41,7 +40,7 @@ pub(super) fn button(
 }
 
 /// Строка параметра без тяжёлой карточки.
-pub(super) fn detail(label: &'static str, value: impl Into<SharedString>) -> Div {
+pub(crate) fn detail(label: &'static str, value: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .gap_3()
@@ -57,7 +56,7 @@ pub(super) fn detail(label: &'static str, value: impl Into<SharedString>) -> Div
 }
 
 /// Группа параметров с тонким разделителем.
-pub(super) fn section(label: &'static str) -> Div {
+pub(crate) fn section(label: &'static str) -> Div {
     div()
         .flex()
         .flex_col()

@@ -30,7 +30,7 @@ fn main() {
                 return None;
             }
             clipboard.read().ok().and_then(|text| tracker.observe(text))
-        }) {
+        }, velox_winipc::apply_display) {
             Ok(()) => "Heartbeat exchange completed".to_owned(),
             Err(error) => {
                 tracker.reset();

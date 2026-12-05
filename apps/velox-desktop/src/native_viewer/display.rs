@@ -1,0 +1,100 @@
+//! Локальный режим показа и фоновый IPC дисплея.
+
+use gpui::{AsyncApp, Timer};
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Mode {
+    #[default]
+    Fit,
+    Dynamic,
+    Pixel,
+    Fixed,
+}
+
+pub(super) const PRESETS: [(u16, u16); 6] = [
+    (1280, 800), (1600, 900), (1920, 1080), (2560, 1440), (800, 600), (1024, 768),
+];
+
+#[derive(Default)]
+pub(super) struct Control {
+    pub mode: Mode,
+    pub preset: usize,
+    pub epoch: u64,
+    pub busy: bool,
+    pub outcome: Option<Result<(u16, u16), String>>,
+}
+
+impl Control {
+    pub fn select(&mut self, mode: Mode) {
+        if self.mode == Mode::Fixed && mode == Mode::Fixed {
+            self.preset = (self.preset + 1) % PRESETS.len();
+        }
+        self.mode = mode;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.outcome = None;
+    }
+
+    pub fn fixed_size(&self) -> (u16, u16) {
+        PRESETS[self.preset]
+    }
+
+    pub fn target(&self, dynamic: (u16, u16)) -> Option<(u16, u16)> {
+        match self.mode {
+            Mode::Fit | Mode::Pixel => None,
+            Mode::Dynamic => Some(dynamic),
+            Mode::Fixed => Some(self.fixed_size()),
+        }
+    }
+
+    pub fn status(&self, actual: (u16, u16)) -> String {
+        match &self.outcome {
+            Some(Ok(size)) if *size == actual => format!(" · display {}×{}: applied", size.0, size.1),
+            Some(Ok(size)) => format!(" · display {}×{}: guest ACK, waiting RFB", size.0, size.1),
+            Some(Err(error)) => format!(" · display: {error}"),
+            None if self.busy => " · display: pending".into(),
+            None => String::new(),
+        }
+    }
+}
+
+/// Запрос и проверка результата выполняются вне UI-потока.
+pub(super) async fn request(
+    cx: &AsyncApp,
+    id: String,
+    target: (u16, u16),
+    nearest: bool,
+) -> Result<(u16, u16), String> {
+    let vm = id.clone();
+    let serial = cx.background_spawn(async move {
+        crate::ipc::request_display(&vm, target, nearest)
+    }).await?;
+    for _ in 0..12 {
+        Timer::after(Duration::from_millis(650)).await;
+        let vm = id.clone();
+        if let Some(size) = cx.background_spawn(async move {
+            crate::ipc::display_status(&vm, serial)
+        }).await? {
+            return Ok(size);
+        }
+    }
+    Err("timeout".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fit_and_pixel_do_not_request_guest_modes() {
+        let mut control = Control::default();
+        assert_eq!(control.target((800, 600)), None);
+        control.select(Mode::Dynamic);
+        assert_eq!(control.target((800, 600)), Some((800, 600)));
+        control.select(Mode::Pixel);
+        assert_eq!(control.target((800, 600)), None);
+        control.select(Mode::Fixed);
+        assert_eq!(control.target((800, 600)), Some((1280, 800)));
+        control.select(Mode::Fixed);
+        assert_eq!(control.target((800, 600)), Some((1600, 900)));
+    }
+}
