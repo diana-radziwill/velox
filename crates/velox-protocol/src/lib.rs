@@ -77,7 +77,7 @@ pub fn write_frame(writer: &mut impl Write, frame: &Frame) -> io::Result<()> {
     let mut session_body = [0_u8; 5];
     let mut clip_body = Vec::new();
     let mut display_body = [0_u8; 9];
-    let mut layout_body = Vec::new();
+    let layout_body;
     let (kind, body): (u32, &[u8]) = match &frame.message {
         Message::Hello => (1, &[]),
         Message::HelloAck { agent_version } if valid_version(agent_version) => {

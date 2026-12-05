@@ -34,12 +34,11 @@ impl LayoutSnapshot {
 
     /// Отклоняет повреждённые или слишком длинные снимки.
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
-        if !(16..=MAX_LAYOUT_BYTES).contains(&bytes.len()) || bytes.len() % 8 != 0 {
+        let (chunks, remainder) = bytes.as_chunks::<8>();
+        if !(16..=MAX_LAYOUT_BYTES).contains(&bytes.len()) || !remainder.is_empty() {
             return None;
         }
-        let mut values = bytes
-            .chunks_exact(8)
-            .map(|part| u64::from_be_bytes(part.try_into().expect("exact chunk")));
+        let mut values = chunks.iter().copied().map(u64::from_be_bytes);
         let result = Self {
             active: values.next()?,
             loaded: values.collect(),
