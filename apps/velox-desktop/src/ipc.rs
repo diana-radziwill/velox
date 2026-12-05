@@ -19,13 +19,9 @@ pub struct MediaPaths {
 impl MediaPaths {
     /// Проверяет обязательные диск/UEFI и необязательный ISO.
     pub fn complete(&self) -> bool {
-        [
-            &self.disk,
-            &self.ovmf_code,
-            &self.ovmf_vars,
-        ]
-        .iter()
-        .all(|path| !path.is_empty() && PathBuf::from(path).is_absolute())
+        [&self.disk, &self.ovmf_code, &self.ovmf_vars]
+            .iter()
+            .all(|path| !path.is_empty() && PathBuf::from(path).is_absolute())
             && (self.installer_iso.is_empty() || PathBuf::from(&self.installer_iso).is_absolute())
     }
 }

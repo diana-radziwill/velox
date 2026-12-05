@@ -988,7 +988,9 @@ impl Render for Desktop {
             .find(|vm| Some(&vm.id) == selected.as_ref())
             .cloned();
         let has_media = selected_vm.as_ref().is_some_and(|vm| vm.media.is_some());
-        let firmware_locked = selected_vm.as_ref().is_some_and(|vm| vm.secure_boot_enabled);
+        let firmware_locked = selected_vm
+            .as_ref()
+            .is_some_and(|vm| vm.secure_boot_enabled);
 
         div()
             .size_full()
