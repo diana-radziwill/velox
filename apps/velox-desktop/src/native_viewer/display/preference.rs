@@ -40,7 +40,7 @@ impl Preference {
         format!("{mode} {}\n", self.preset)
     }
 
-    pub(super) fn control(self) -> Control {
+    pub(in crate::native_viewer) fn control(self) -> Control {
         Control {
             mode: self.mode,
             preset: self.preset,
@@ -48,7 +48,7 @@ impl Preference {
         }
     }
 
-    pub(super) fn from_control(control: &Control) -> Self {
+    pub(in crate::native_viewer) fn from_control(control: &Control) -> Self {
         Self {
             mode: control.mode,
             preset: control.preset,
@@ -90,14 +90,14 @@ pub(crate) fn load(id: &str) -> Preference {
 }
 
 /// Обновляет только память; открытый заново Viewer сразу увидит последний выбор.
-pub(super) fn remember(id: &str, value: Preference) {
+pub(in crate::native_viewer) fn remember(id: &str, value: Preference) {
     if let Ok(mut desired) = DESIRED.lock() {
         desired.insert(id.to_owned(), value);
     }
 }
 
 /// Сериализует фоновые записи и всегда сохраняет последнее значение, атомарно.
-pub(super) fn persist(id: &str) -> Result<(), String> {
+pub(in crate::native_viewer) fn persist(id: &str) -> Result<(), String> {
     let _guard = WRITES.lock().map_err(|error| error.to_string())?;
     let value = DESIRED
         .lock()
