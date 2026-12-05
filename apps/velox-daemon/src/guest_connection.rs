@@ -13,8 +13,8 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 use velox_protocol::{
-    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, LAYOUT_EXTENSION, LAYOUT_SET_EXTENSION, Message, SESSION_EXTENSION,
-    SessionStatus, VERSION, layout::LayoutSnapshot, read_frame, write_frame,
+    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, LAYOUT_EXTENSION, LAYOUT_SET_EXTENSION, Message,
+    SESSION_EXTENSION, SessionStatus, VERSION, layout::LayoutSnapshot, read_frame, write_frame,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -154,7 +154,8 @@ impl GuestConnection {
             session: Some(SessionStatus::Connected(session)),
             layout: Some(value),
             ..
-        } = &*status else {
+        } = &*status
+        else {
             return Err("Layout snapshot unavailable".into());
         };
         if !agent_version.contains(LAYOUT_SET_EXTENSION) {
@@ -163,8 +164,10 @@ impl GuestConnection {
         if !value.loaded.contains(&target) {
             return Err("HKL not loaded in Windows".into());
         }
-        *self.layout_pending.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some((*session, Instant::now(), target));
+        *self
+            .layout_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((*session, Instant::now(), target));
         Ok(())
     }
 
@@ -320,15 +323,25 @@ fn run_session(
         } else {
             None
         };
-        let pending = layout_pending.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let pending = layout_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         if let Some((sid, at, target)) = pending
             && supports_layout_set
             && session == Some(SessionStatus::Connected(sid))
             && at.elapsed() < Duration::from_secs(4)
-            && layout.as_ref().is_some_and(|value| value.loaded.contains(&target) && value.active != target)
+            && layout
+                .as_ref()
+                .is_some_and(|value| value.loaded.contains(&target) && value.active != target)
         {
-            let Message::LayoutSetAck(_) = exchange(stream, stop, id, Message::LayoutSet(Some(target)))? else {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "VGP layout set reply"));
+            let Message::LayoutSetAck(_) =
+                exchange(stream, stop, id, Message::LayoutSet(Some(target)))?
+            else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "VGP layout set reply",
+                ));
             };
             id = id.checked_add(1).unwrap_or(2);
         }

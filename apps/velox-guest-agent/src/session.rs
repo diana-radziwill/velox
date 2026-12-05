@@ -2,8 +2,8 @@
 
 use std::io::{self, Read, Write};
 use velox_protocol::{
-    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, LAYOUT_EXTENSION, LAYOUT_SET_EXTENSION, Message, SESSION_EXTENSION,
-    SessionStatus, read_frame, write_frame,
+    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, LAYOUT_EXTENSION, LAYOUT_SET_EXTENSION, Message,
+    SESSION_EXTENSION, SessionStatus, read_frame, write_frame,
 };
 
 /// Отвечает на Hello/Ping; новое Hello начинает новую логическую сессию.

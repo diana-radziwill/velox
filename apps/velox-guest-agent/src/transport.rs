@@ -53,7 +53,11 @@ pub fn run(worker: bool) -> ! {
                             .and_then(|monitor| monitor.display(request))
                     },
                     || monitor.as_ref().and_then(velox_winipc::Monitor::layout),
-                    |target| monitor.as_ref().is_some_and(|monitor| monitor.request_layout(target)),
+                    |target| {
+                        monitor
+                            .as_ref()
+                            .is_some_and(|monitor| monitor.request_layout(target))
+                    },
                 ) {
                     report(worker, &format!("VGP connection closed: {error}"));
                 }

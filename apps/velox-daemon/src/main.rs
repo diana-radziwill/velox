@@ -1131,7 +1131,11 @@ impl Store {
                 let Some(id) = request["id"].as_str() else {
                     return json!({"ok": false, "error": "не указан ID"});
                 };
-                let Some(target) = request["hkl"].as_str().and_then(|v| u64::from_str_radix(v, 16).ok()).filter(|v| *v != 0) else {
+                let Some(target) = request["hkl"]
+                    .as_str()
+                    .and_then(|v| u64::from_str_radix(v, 16).ok())
+                    .filter(|v| *v != 0)
+                else {
                     return json!({"ok": false, "error": "invalid HKL"});
                 };
                 match self.supervisor.request_layout(id, target) {

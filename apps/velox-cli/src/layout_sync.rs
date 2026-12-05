@@ -43,15 +43,28 @@ struct Keyboard {
 
 impl Keyboard {
     fn parse(value: &Value) -> Result<Self, String> {
-        let layouts: Vec<_> = value["layout"].as_str().ok_or("missing XKB layout")?.split(',').collect();
-        let variants: Vec<_> = value["variant"].as_str().ok_or("missing XKB variant")?.split(',').collect();
+        let layouts: Vec<_> = value["layout"]
+            .as_str()
+            .ok_or("missing XKB layout")?
+            .split(',')
+            .collect();
+        let variants: Vec<_> = value["variant"]
+            .as_str()
+            .ok_or("missing XKB variant")?
+            .split(',')
+            .collect();
         if variants.len() > layouts.len() {
             return Err("invalid XKB variants".into());
         }
-        let layouts: Vec<_> = layouts.iter().enumerate().map(|(i, name)| {
-            Layout::from_xkb(name, variants.get(i).copied().unwrap_or(""))
-        }).collect();
-        let active = value["active_layout_index"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("missing active XKB index")?;
+        let layouts: Vec<_> = layouts
+            .iter()
+            .enumerate()
+            .map(|(i, name)| Layout::from_xkb(name, variants.get(i).copied().unwrap_or("")))
+            .collect();
+        let active = value["active_layout_index"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or("missing active XKB index")?;
         if active >= layouts.len() {
             return Err("invalid active XKB index".into());
         }
@@ -60,7 +73,11 @@ impl Keyboard {
 
     /// Не угадывает индекс при нескольких одинаковых раскладках.
     fn index(&self, layout: Layout) -> Result<usize, String> {
-        let mut matches = self.layouts.iter().enumerate().filter(|(_, value)| **value == Some(layout));
+        let mut matches = self
+            .layouts
+            .iter()
+            .enumerate()
+            .filter(|(_, value)| **value == Some(layout));
         let (index, _) = matches.next().ok_or("matching XKB layout unavailable")?;
         if matches.next().is_some() {
             return Err("ambiguous XKB layout".into());
@@ -71,15 +88,27 @@ impl Keyboard {
 
 /// Запрашивает локальный Hyprland, без shell и без команд из Windows.
 fn keyboard(name: &str) -> Result<Keyboard, String> {
-    if name.is_empty() || name.len() > 200 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
+    if name.is_empty()
+        || name.len() > 200
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
         return Err("invalid keyboard name".into());
     }
-    let output = Command::new("hyprctl").args(["-j", "devices"]).output().map_err(|e| e.to_string())?;
+    let output = Command::new("hyprctl")
+        .args(["-j", "devices"])
+        .output()
+        .map_err(|e| e.to_string())?;
     if !output.status.success() {
         return Err("hyprctl devices failed".into());
     }
     let data: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
-    let mut devices = data["keyboards"].as_array().ok_or("missing keyboards")?.iter().filter(|v| v["name"].as_str() == Some(name));
+    let mut devices = data["keyboards"]
+        .as_array()
+        .ok_or("missing keyboards")?
+        .iter()
+        .filter(|v| v["name"].as_str() == Some(name));
     let device = devices.next().ok_or("keyboard not found")?;
     if devices.next().is_some() {
         return Err("ambiguous keyboard name".into());
@@ -98,18 +127,27 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> 
     let host = keyboard(&name)?;
     let reply = super::daemon_request(json!({"command": "vm-guest-status", "id": id}))?;
     let guest = &reply["guest"]["layout"];
-    let active = guest["active_hkl"].as_str().ok_or("Windows layout snapshot unavailable")?;
+    let active = guest["active_hkl"]
+        .as_str()
+        .ok_or("Windows layout snapshot unavailable")?;
     if direction == "to-guest" {
         let target = host.layouts[host.active].ok_or("unsupported active XKB layout")?;
         if Layout::from_hkl(active) == Some(target) {
             println!("Windows already matches {target:?}");
             return Ok(());
         }
-        let loaded = guest["loaded_hkl"].as_array().ok_or("Windows layouts unavailable")?;
-        if !loaded.iter().any(|v| v.as_str().and_then(Layout::from_hkl) == Some(target)) {
+        let loaded = guest["loaded_hkl"]
+            .as_array()
+            .ok_or("Windows layouts unavailable")?;
+        if !loaded
+            .iter()
+            .any(|v| v.as_str().and_then(Layout::from_hkl) == Some(target))
+        {
             return Err("matching Windows layout not loaded".into());
         }
-        let result = super::daemon_request(json!({"command": "vm-layout-set", "id": id, "hkl": target.hkl()}))?;
+        let result = super::daemon_request(
+            json!({"command": "vm-layout-set", "id": id, "hkl": target.hkl()}),
+        )?;
         if result["status"] != "queued" {
             return Err("layout request not queued".into());
         }
@@ -118,8 +156,15 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> 
         let target = Layout::from_hkl(active).ok_or("unsupported active Windows HKL")?;
         let index = host.index(target)?;
         if host.active != index {
-            let output = Command::new("hyprctl").args(["switchxkblayout", &name, &index.to_string()]).output().map_err(|e| e.to_string())?;
-            if !output.status.success() || !String::from_utf8_lossy(&output.stdout).trim().eq_ignore_ascii_case("ok") {
+            let output = Command::new("hyprctl")
+                .args(["switchxkblayout", &name, &index.to_string()])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !output.status.success()
+                || !String::from_utf8_lossy(&output.stdout)
+                    .trim()
+                    .eq_ignore_ascii_case("ok")
+            {
                 return Err("hyprctl switchxkblayout failed".into());
             }
         }
@@ -140,12 +185,14 @@ mod tests {
     fn exact_mapping_respects_order_variants_and_devices() {
         let keyboard = Keyboard::parse(&json!({
             "layout": "ru,us", "variant": "", "active_layout_index": 0
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(keyboard.layouts[keyboard.active], Some(Layout::Ru));
         assert_eq!(keyboard.index(Layout::Us), Ok(1));
         let variants = Keyboard::parse(&json!({
             "layout": "us,ru", "variant": "dvorak,", "active_layout_index": 0
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(variants.layouts[0], None);
         assert!(variants.index(Layout::Us).is_err());
         assert_eq!(variants.index(Layout::Ru), Ok(1));

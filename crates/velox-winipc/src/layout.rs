@@ -4,8 +4,8 @@ use velox_protocol::layout::{LayoutSnapshot, MAX_LAYOUTS};
 use windows_sys::Win32::UI::{
     Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList},
     WindowsAndMessaging::{
-        GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW,
-        WM_INPUTLANGCHANGEREQUEST,
+        GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
+        PostMessageW, WM_INPUTLANGCHANGEREQUEST,
     },
 };
 

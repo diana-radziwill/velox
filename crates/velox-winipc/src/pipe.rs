@@ -136,7 +136,10 @@ pub fn clipboard_heartbeat(
     )?;
     let request = read_frame(&mut PipeReader::new(pipe.as_raw_handle()))?;
     let Message::LayoutSet(target) = request.message else {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid layout request"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid layout request",
+        ));
     };
     write_frame(
         &mut pipe,
@@ -482,7 +485,11 @@ impl Server {
         if reader.read_exact(&mut byte).is_err()
             || !matches!(
                 byte[0],
-                HEARTBEAT | CLIPBOARD_HEARTBEAT | DISPLAY_HEARTBEAT | LAYOUT_HEARTBEAT | LAYOUT_SET_HEARTBEAT
+                HEARTBEAT
+                    | CLIPBOARD_HEARTBEAT
+                    | DISPLAY_HEARTBEAT
+                    | LAYOUT_HEARTBEAT
+                    | LAYOUT_SET_HEARTBEAT
             )
         {
             report("Invalid or interrupted heartbeat");
@@ -525,11 +532,17 @@ impl Server {
             let active = unsafe { WTSGetActiveConsoleSessionId() };
             let target = {
                 let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-                s.layout_pending.take().filter(|(sid, at, target)| {
-                    *sid == session && active == session
-                        && at.elapsed() < Duration::from_secs(4)
-                        && s.layout.as_ref().is_some_and(|(_, _, v)| v.loaded.contains(target))
-                }).map(|(_, _, target)| target)
+                s.layout_pending
+                    .take()
+                    .filter(|(sid, at, target)| {
+                        *sid == session
+                            && active == session
+                            && at.elapsed() < Duration::from_secs(4)
+                            && s.layout
+                                .as_ref()
+                                .is_some_and(|(_, _, v)| v.loaded.contains(target))
+                    })
+                    .map(|(_, _, target)| target)
             };
             let result = write_frame(
                 &mut &self.0,
@@ -539,7 +552,13 @@ impl Server {
                 },
             )
             .and_then(|_| read_frame(&mut PipeReader::new(raw)));
-            if !matches!(result, Ok(Frame { request_id: 4, message: Message::LayoutSetAck(_) })) {
+            if !matches!(
+                result,
+                Ok(Frame {
+                    request_id: 4,
+                    message: Message::LayoutSetAck(_)
+                })
+            ) {
                 report("Layout exchange failed");
                 return;
             }
@@ -582,7 +601,10 @@ impl Server {
                 }
             }
         }
-        if matches!(byte[0], DISPLAY_HEARTBEAT | LAYOUT_HEARTBEAT | LAYOUT_SET_HEARTBEAT) {
+        if matches!(
+            byte[0],
+            DISPLAY_HEARTBEAT | LAYOUT_HEARTBEAT | LAYOUT_SET_HEARTBEAT
+        ) {
             // SAFETY: функция не принимает указатели.
             let active = unsafe { WTSGetActiveConsoleSessionId() };
             let request = state
