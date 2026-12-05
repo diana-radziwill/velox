@@ -130,7 +130,9 @@ impl Supervisor {
             Duration::from_secs(15),
         )
         .map_err(|error| error.to_string())?;
-        let guest = process.guest_socket().map(|path| GuestConnection::start(path.to_path_buf()));
+        let guest = process
+            .guest_socket()
+            .map(|path| GuestConnection::start(path.to_path_buf()));
         self.sessions.insert(
             id.clone(),
             Session {
@@ -145,7 +147,11 @@ impl Supervisor {
 
     /// Возвращает состояние VGP без обращения к QMP или ожидания гостя.
     pub fn guest_status(&self, id: &str) -> serde_json::Value {
-        match self.sessions.get(id).and_then(|session| session.guest.as_ref()) {
+        match self
+            .sessions
+            .get(id)
+            .and_then(|session| session.guest.as_ref())
+        {
             Some(guest) => guest.snapshot(),
             None => serde_json::json!({"status": "offline"}),
         }

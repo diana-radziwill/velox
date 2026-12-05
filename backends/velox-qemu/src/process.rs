@@ -325,9 +325,9 @@ impl QemuProcess {
                 .arg(format!("unix:{}", path.replace(',', ",,")));
         }
         if let Some(path) = &guest_socket {
-            let path = path.to_str().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "путь VGP не UTF-8")
-            })?;
+            let path = path
+                .to_str()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "путь VGP не UTF-8"))?;
             command.args(guest_channel_args(path));
         }
         let mut child = command
@@ -416,7 +416,10 @@ fn guest_channel_args(path: &str) -> [String; 6] {
         "-device".into(),
         "virtio-serial-pci,id=velox-serial".into(),
         "-chardev".into(),
-        format!("socket,id=velox-agent,path={},server=on,wait=off", path.replace(',', ",,")),
+        format!(
+            "socket,id=velox-agent,path={},server=on,wait=off",
+            path.replace(',', ",,")
+        ),
         "-device".into(),
         "virtserialport,bus=velox-serial.0,chardev=velox-agent,name=org.velox.guest_agent.0".into(),
     ]

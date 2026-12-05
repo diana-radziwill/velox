@@ -125,7 +125,9 @@ mod tests {
         write_frame(&mut bytes, &frame).unwrap();
         assert_eq!(
             bytes,
-            [b'V', b'G', b'P', b'1', 0, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 7, 0, 0, 0, 0]
+            [
+                b'V', b'G', b'P', b'1', 0, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 7, 0, 0, 0, 0
+            ]
         );
         assert_eq!(read_frame(&mut bytes.as_slice()).unwrap(), frame);
     }
