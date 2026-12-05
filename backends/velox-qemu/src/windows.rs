@@ -17,7 +17,7 @@ use velox_domain::VmConfig;
 pub struct WindowsMedia {
     /// Созданный QCOW2-диск для Windows.
     pub disk: PathBuf,
-    /// ISO установщика Windows.
+    /// Сменный ISO CD/DVD; пустой путь означает пустой привод.
     pub installer_iso: PathBuf,
     /// Неизменяемый образ кода OVMF.
     pub ovmf_code: PathBuf,
@@ -66,7 +66,7 @@ pub fn build_windows_command(
 ) -> Result<QemuCommand, WindowsPlanError> {
     validate(config).map_err(|_| WindowsPlanError::InvalidVm)?;
     let disk = checked_file(&media.disk, "disk")?;
-    let iso = checked_file(&media.installer_iso, "installer_iso")?;
+    let optical = optical_drive(&media.installer_iso)?;
     let code = checked_file(&media.ovmf_code, "ovmf_code")?;
     let vars = checked_file(&media.ovmf_vars, "ovmf_vars")?;
 
@@ -94,11 +94,11 @@ pub fn build_windows_command(
         "-device".into(),
         "ide-hd,drive=system,bus=sata.0".into(),
         "-drive".into(),
-        format!("if=none,id=installer,media=cdrom,readonly=on,file={iso}").into(),
+        optical.into(),
         "-device".into(),
         "ide-cd,drive=installer,bus=sata.1".into(),
         "-boot".into(),
-        "order=d,menu=on".into(),
+        "order=c,menu=on".into(),
         "-vga".into(),
         "std".into(),
         "-device".into(),
@@ -114,6 +114,18 @@ pub fn build_windows_command(
         executable: "qemu-system-x86_64".into(),
         args,
     })
+}
+
+/// Формирует независимый привод CD/DVD, включая пустой лоток.
+///
+/// Приоритет загрузки задаётся отдельно; ISO не обязан быть загрузочным.
+fn optical_drive(path: &Path) -> Result<String, WindowsPlanError> {
+    let base = "if=none,id=installer,media=cdrom,readonly=on";
+    if path.as_os_str().is_empty() {
+        Ok(base.into())
+    } else {
+        Ok(format!("{base},file={}", checked_file(path, "installer_iso")?))
+    }
 }
 
 /// Выбирает модель CPU с инструкциями для современных версий Windows.
@@ -186,6 +198,18 @@ mod tests {
         assert_eq!(
             build_windows_command(&sample(), &media, Accelerator::Tcg),
             Err(WindowsPlanError::MissingFile("disk"))
+        );
+    }
+
+    #[test]
+    fn empty_optical_drive_does_not_require_iso() {
+        assert_eq!(
+            optical_drive(Path::new("")).unwrap(),
+            "if=none,id=installer,media=cdrom,readonly=on"
+        );
+        assert_eq!(
+            optical_drive(Path::new("velox-missing-tools.iso")),
+            Err(WindowsPlanError::MissingFile("installer_iso"))
         );
     }
 

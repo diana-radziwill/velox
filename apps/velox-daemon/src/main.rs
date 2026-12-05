@@ -206,7 +206,11 @@ fn parse_media(value: &Value) -> Result<WindowsMedia, String> {
     }
     Ok(WindowsMedia {
         disk: path(value, "disk")?,
-        installer_iso: path(value, "installer_iso")?,
+        installer_iso: if value["installer_iso"].as_str() == Some("") {
+            PathBuf::new()
+        } else {
+            path(value, "installer_iso")?
+        },
         ovmf_code: path(value, "ovmf_code")?,
         ovmf_vars: path(value, "ovmf_vars")?,
     })
@@ -224,6 +228,9 @@ fn validate_media_files(media: &WindowsMedia) -> Result<(), String> {
         ("OVMF_CODE", &media.ovmf_code),
         ("OVMF_VARS", &media.ovmf_vars),
     ] {
+        if name == "ISO" && path.as_os_str().is_empty() {
+            continue;
+        }
         if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
             return Err(format!(
                 "{name}: файл не найден или недоступен: {}",
@@ -796,7 +803,7 @@ impl Store {
                         );
                     }
                 } else {
-                    errors.push("Не подключены ISO, QCOW2, OVMF_CODE и OVMF_VARS".into());
+                    errors.push("Не подключены QCOW2, OVMF_CODE и OVMF_VARS".into());
                 }
                 if !Path::new("/dev/kvm").exists() {
                     errors.push("Хост не предоставляет /dev/kvm".into());
@@ -897,6 +904,45 @@ impl Store {
                     "ovmf_vars": vars.to_string_lossy(),
                     "size_gib": size_gib
                 })
+            }
+            Some("media-iso-set") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                let Some(raw) = request["iso"].as_str() else {
+                    return json!({"ok": false, "error": "требуется путь ISO или пустая строка"});
+                };
+                let iso = PathBuf::from(raw);
+                if !raw.is_empty()
+                    && (!iso.is_absolute()
+                        || raw.contains(['\0', '\n', '\r'])
+                        || !fs::metadata(&iso).is_ok_and(|meta| meta.is_file()))
+                {
+                    return json!({"ok": false, "error": "ISO должен быть существующим абсолютным путём"});
+                }
+                let Some(previous) = self.machines.get(id).cloned() else {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                };
+                if previous.config.guest != GuestOs::Windows || previous.media.is_none() {
+                    return json!({"ok": false, "error": "сначала настрой диск и UEFI Windows"});
+                }
+                if self.supervisor.status(id).as_deref() != Ok("stopped") {
+                    return json!({"ok": false, "error": "выключи ВМ перед сменой ISO"});
+                }
+                if let Some(vm) = self.machines.get_mut(id) {
+                    if let Some(media) = &mut vm.media {
+                        media.installer_iso = iso.clone();
+                    }
+                    // При последующем переключении Secure Boot не возвращаем старый ISO.
+                    if let Some(alternate) = &mut vm.alternate_firmware_media {
+                        alternate.installer_iso = iso;
+                    }
+                }
+                if let Err(error) = self.persist() {
+                    self.machines.insert(id.to_owned(), previous);
+                    return json!({"ok": false, "error": error.to_string()});
+                }
+                json!({"ok": true, "id": id})
             }
             Some("media-set") => {
                 let Some(id) = request["id"].as_str() else {
@@ -1601,6 +1647,77 @@ mod tests {
         assert_eq!(response["ok"], true);
         let reopened = Store::open(path.clone()).unwrap();
         assert_eq!(reopened.machines["test"].media.as_ref().unwrap().disk, disk);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn iso_change_and_eject_preserve_secure_boot_firmware() {
+        let path = test_path();
+        let folder = test_path();
+        fs::create_dir(&folder).unwrap();
+        let original = WindowsMedia {
+            disk: folder.join("disk.qcow2"),
+            installer_iso: folder.join("windows.iso"),
+            ovmf_code: folder.join("code.fd"),
+            ovmf_vars: folder.join("vars.fd"),
+        };
+        let prepared = WindowsMedia {
+            ovmf_code: folder.join("secboot.fd"),
+            ovmf_vars: folder.join("secure-vars.fd"),
+            ..original.clone()
+        };
+        let tools = folder.join("tools.iso");
+        fs::write(&tools, b"iso").unwrap();
+        let mut store = Store::open(path.clone()).unwrap();
+        store.handle(&json!({
+            "command": "create",
+            "machine": {
+                "id": "test", "name": "Windows", "guest": "windows",
+                "vcpus": 4, "memory_mib": 8192
+            }
+        }));
+        let vm = store.machines.get_mut("test").unwrap();
+        vm.media = Some(prepared.clone());
+        vm.alternate_firmware_media = Some(original.clone());
+        vm.secure_boot_enabled = true;
+        vm.tpm2_enabled = true;
+        store.persist().unwrap();
+        assert_eq!(
+            store.handle(&json!({"command": "media-iso-set", "id": "test", "iso": tools}))["ok"],
+            true
+        );
+        let reopened = Store::open(path.clone()).unwrap();
+        let vm = &reopened.machines["test"];
+        assert!(vm.secure_boot_enabled && vm.tpm2_enabled);
+        let media = vm.media.as_ref().unwrap();
+        assert_eq!(media.disk, original.disk);
+        assert_eq!(media.ovmf_code, prepared.ovmf_code);
+        assert_eq!(media.ovmf_vars, prepared.ovmf_vars);
+        assert_eq!(media.installer_iso, tools);
+        let alternate = vm.alternate_firmware_media.as_ref().unwrap();
+        assert_eq!(alternate.ovmf_vars, original.ovmf_vars);
+        assert_eq!(alternate.installer_iso, tools);
+        assert_eq!(
+            store.handle(&json!({"command": "media-iso-set", "id": "test", "iso": "relative.iso"}))["ok"],
+            false
+        );
+        assert_eq!(
+            store.handle(&json!({"command": "media-iso-set", "id": "test", "iso": ""}))["ok"],
+            true
+        );
+        let reopened = Store::open(path.clone()).unwrap();
+        let vm = &reopened.machines["test"];
+        assert!(vm.secure_boot_enabled && vm.tpm2_enabled);
+        assert!(vm.media.as_ref().unwrap().installer_iso.as_os_str().is_empty());
+        assert!(
+            vm.alternate_firmware_media
+                .as_ref()
+                .unwrap()
+                .installer_iso
+                .as_os_str()
+                .is_empty()
+        );
         fs::remove_file(path).unwrap();
         fs::remove_dir_all(folder).unwrap();
     }

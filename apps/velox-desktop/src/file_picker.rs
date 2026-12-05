@@ -18,7 +18,7 @@ impl MediaField {
     pub fn label(self) -> &'static str {
         match self {
             Self::Disk => "QCOW2 — выбрать диск",
-            Self::Iso => "ISO — выбрать установщик",
+            Self::Iso => "ISO — выбрать образ CD/DVD",
             Self::OvmfCode => "OVMF_CODE — выбрать прошивку",
             Self::OvmfVars => "OVMF_VARS — выбрать NVRAM",
         }
@@ -28,7 +28,7 @@ impl MediaField {
     fn title(self) -> &'static str {
         match self {
             Self::Disk => "Выбери существующий диск QCOW2",
-            Self::Iso => "Выбери установочный ISO Windows",
+            Self::Iso => "Выбери ISO-образ CD/DVD",
             Self::OvmfCode => "Выбери OVMF_CODE.fd",
             Self::OvmfVars => "Выбери индивидуальный OVMF_VARS.fd",
         }

@@ -17,16 +17,16 @@ pub struct MediaPaths {
 }
 
 impl MediaPaths {
-    /// Проверяет, что все четыре пути выбраны до обращения к демону.
+    /// Проверяет обязательные диск/UEFI и необязательный ISO.
     pub fn complete(&self) -> bool {
         [
             &self.disk,
-            &self.installer_iso,
             &self.ovmf_code,
             &self.ovmf_vars,
         ]
         .iter()
         .all(|path| !path.is_empty() && PathBuf::from(path).is_absolute())
+            && (self.installer_iso.is_empty() || PathBuf::from(&self.installer_iso).is_absolute())
     }
 }
 
@@ -162,10 +162,18 @@ pub fn update_resources(id: &str, vcpus: u16, memory_mib: u64) -> Result<(), Str
     Ok(())
 }
 
+/// Меняет только ISO выключенной ВМ, не затрагивая диск, UEFI и TPM.
+pub fn set_iso(id: &str, path: &str) -> Result<(), String> {
+    request_value(&json!({
+        "command": "media-iso-set", "id": id, "iso": path
+    }))?;
+    Ok(())
+}
+
 /// Привязывает существующие носители к выключенной ВМ.
 pub fn set_media(id: &str, paths: &MediaPaths) -> Result<(), String> {
     if !paths.complete() {
-        return Err("Выбери четыре абсолютных пути: QCOW2, ISO, OVMF_CODE и OVMF_VARS".into());
+        return Err("Выбери абсолютные пути QCOW2, OVMF_CODE и OVMF_VARS".into());
     }
     request_value(&json!({
         "command": "media-set",
@@ -409,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn media_paths_require_all_absolute_paths() {
+    fn media_paths_require_absolute_disk_and_firmware() {
         let mut media = MediaPaths {
             disk: "/home/test/system.qcow2".into(),
             installer_iso: "/home/test/Win11.iso".into(),
@@ -417,6 +425,11 @@ mod tests {
             ovmf_vars: "/home/test/OVMF_VARS.fd".into(),
         };
         assert!(media.complete());
+        media.installer_iso.clear();
+        assert!(media.complete());
+        media.installer_iso = "relative.iso".into();
+        assert!(!media.complete());
+        media.installer_iso.clear();
         media.ovmf_vars = "".into();
         assert!(!media.complete());
         media.ovmf_vars = "relative.fd".into();

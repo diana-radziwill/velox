@@ -53,10 +53,20 @@ jobs:
         with:
           targets: x86_64-pc-windows-gnu
       - name: Install Windows cross linker
-        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 xorriso
       - run: cargo build --locked --release -p velox-guest-agent --target x86_64-pc-windows-gnu
       - uses: actions/upload-artifact@v4
         with:
           name: velox-guest-agent-windows-x64
           path: target/x86_64-pc-windows-gnu/release/velox-guest-agent.exe
+          if-no-files-found: error
+      - name: Create read-only Guest Tools ISO
+        run: |
+          mkdir -p guest-tools
+          cp target/x86_64-pc-windows-gnu/release/velox-guest-agent.exe guest-tools/
+          xorriso -as mkisofs -J -R -V VELOX_TOOLS -o velox-guest-tools.iso guest-tools
+      - uses: actions/upload-artifact@v4
+        with:
+          name: velox-guest-tools-iso
+          path: velox-guest-tools.iso
           if-no-files-found: error

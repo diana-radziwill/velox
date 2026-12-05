@@ -681,6 +681,54 @@ impl Desktop {
         }
     }
 
+    /// Меняет только съёмный CD/DVD; существующий диск и UEFI не сохраняются повторно.
+    fn change_iso(&mut self, eject: bool, cx: &mut Context<Self>) {
+        if self.action_busy || self.refreshing {
+            return;
+        }
+        let Some(vm) = self.machines.iter().find(|vm| {
+            Some(&vm.id) == self.selected.as_ref() && vm.state == "stopped" && vm.media.is_some()
+        }) else {
+            return;
+        };
+        let id = vm.id.clone();
+        self.action_busy = true;
+        self.active_operation = Some("Изменение CD/DVD".into());
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let path = if eject {
+                        Some(String::new())
+                    } else {
+                        file_picker::pick(MediaField::Iso)?
+                    };
+                    if let Some(path) = path {
+                        ipc::set_iso(&id, &path)?;
+                        Ok::<bool, String>(true)
+                    } else {
+                        Ok(false)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                this.active_operation = None;
+                match result {
+                    Ok(true) => {
+                        this.editing_media = None;
+                        this.preflight_report = None;
+                        this.message = "CD/DVD изменён. UEFI и TPM сохранены.".into();
+                        this.refresh(cx);
+                    }
+                    Ok(false) => {}
+                    Err(error) => this.message = format!("Ошибка CD/DVD: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Выбирает существующий файл через системный диалог, не блокируя GPUI.
     fn pick_media(&mut self, field: MediaField, cx: &mut Context<Self>) {
         if self.action_busy {
@@ -710,7 +758,7 @@ impl Desktop {
                             MediaField::OvmfVars => this.media_draft.ovmf_vars = path,
                         }
                         this.message =
-                            "Файл выбран. Нажми «Сохранить носители» для применения.".into();
+                            "Файл выбран. Нажми «Сохранить диск и UEFI» для применения.".into();
                     }
                     Ok(None) => {}
                     Err(error) => this.message = error,
@@ -721,7 +769,7 @@ impl Desktop {
         .detach();
     }
 
-    /// Сохраняет четыре пути в демоне с серверной проверкой состояния ВМ.
+    /// Сохраняет диск и UEFI (ISO необязателен при начальной настройке).
     fn save_media(&mut self, cx: &mut Context<Self>) {
         if self.action_busy || self.refreshing {
             return;
@@ -730,10 +778,19 @@ impl Desktop {
             return;
         };
         if !self.media_draft.complete() {
-            self.message = "Выбери все четыре существующих файла".into();
+            self.message = "Выбери диск и оба файла UEFI".into();
             return;
         }
-        let media = self.media_draft.clone();
+        let mut media = self.media_draft.clone();
+        if let Some(vm) = self.machines.iter().find(|vm| vm.id == id) {
+            if vm.secure_boot_enabled {
+                self.message = "Диск и UEFI защищены Secure Boot. ISO меняется отдельно.".into();
+                return;
+            }
+            if let Some(saved) = &vm.media {
+                media.installer_iso.clone_from(&saved.installer_iso);
+            }
+        }
         self.action_busy = true;
         self.active_operation = Some(format!("Подключение носителей: {id}"));
         cx.spawn(async move |this, cx| {
@@ -930,6 +987,8 @@ impl Render for Desktop {
             .iter()
             .find(|vm| Some(&vm.id) == selected.as_ref())
             .cloned();
+        let has_media = selected_vm.as_ref().is_some_and(|vm| vm.media.is_some());
+        let firmware_locked = selected_vm.as_ref().is_some_and(|vm| vm.secure_boot_enabled);
 
         div()
             .size_full()
@@ -1396,6 +1455,36 @@ impl Render for Desktop {
                                         ))
                                 )
                             })
+                            .when(has_media && !creating, |panel| {
+                                let iso = selected_vm.as_ref().and_then(|vm| vm.media.as_ref())
+                                    .map(|media| media.installer_iso.clone()).unwrap_or_default();
+                                let can_change = !busy && selected_state == "stopped";
+                                panel.child(
+                                    div().flex().flex_col().gap_2().p_3().rounded_md()
+                                        .border_1().border_color(rgb(STROKE))
+                                        .child("CD/DVD · сменный ISO")
+                                        .child(div().text_sm().text_color(rgb(MUTED)).child(
+                                            if iso.is_empty() { "Привод пуст".into() } else { iso.clone() }
+                                        ))
+                                        .child(div().flex().gap_2()
+                                            .child(div().id("change-optical-iso").p_2().bg(rgb(BACKGROUND))
+                                                .child("Подключить ISO")
+                                                .when(can_change, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                                    this.change_iso(false, cx);
+                                                    cx.notify();
+                                                }))))
+                                            .child(div().id("eject-optical-iso").p_2().bg(rgb(BACKGROUND))
+                                                .child("Извлечь ISO")
+                                                .when(can_change && !iso.is_empty(), |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                                    this.change_iso(true, cx);
+                                                    cx.notify();
+                                                }))))
+                                        )
+                                        .child(div().text_sm().text_color(rgb(MUTED)).child(
+                                            "ISO меняется независимо от Secure Boot и TPM. Сейчас — только при выключенной ВМ."
+                                        ))
+                                )
+                            })
                             .when(selected_state == "stopped" && !creating, |panel| {
                                 panel.child(
                                     div()
@@ -1407,15 +1496,15 @@ impl Render for Desktop {
                                         .child(if editing_media == selected && selected.is_some() {
                                             "Закрыть настройку носителей"
                                         } else {
-                                            "Настроить ISO / QCOW2 / UEFI"
+                                            "Настроить диск и UEFI"
                                         })
-                                        .when(!busy, |button| button.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                        .when(!busy && !firmware_locked, |button| button.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_media();
                                             cx.notify();
                                         })))
                                 )
                             })
-                            .when(editing_media == selected && selected.is_some() && !creating, |panel| {
+                            .when(editing_media == selected && selected.is_some() && !creating && !firmware_locked, |panel| {
                                 panel.child(
                                     div()
                                         .flex()
@@ -1454,8 +1543,10 @@ impl Render for Desktop {
 
                                         .child(Self::media_button(MediaField::Disk, !busy, cx))
                                         .child(div().text_sm().text_color(rgb(MUTED)).child(if media.disk.is_empty() { "Диск не выбран".into() } else { media.disk.clone() }))
-                                        .child(Self::media_button(MediaField::Iso, !busy, cx))
-                                        .child(div().text_sm().text_color(rgb(MUTED)).child(if media.installer_iso.is_empty() { "ISO не выбран".into() } else { media.installer_iso.clone() }))
+                                        .when(!has_media, |form| form
+                                            .child(Self::media_button(MediaField::Iso, !busy, cx))
+                                            .child(div().text_sm().text_color(rgb(MUTED)).child(if media.installer_iso.is_empty() { "ISO необязателен".into() } else { media.installer_iso.clone() }))
+                                        )
                                         .child(Self::media_button(MediaField::OvmfCode, !busy, cx))
                                         .child(div().text_sm().text_color(rgb(MUTED)).child(if media.ovmf_code.is_empty() { "OVMF_CODE не выбран".into() } else { media.ovmf_code.clone() }))
                                         .child(Self::media_button(MediaField::OvmfVars, !busy, cx))
@@ -1467,7 +1558,7 @@ impl Render for Desktop {
                                                 .rounded_md()
                                                 .bg(rgb(if !busy && media.complete() { ACCENT } else { BACKGROUND }))
                                                 .text_color(rgb(if !busy && media.complete() { BACKGROUND } else { MUTED }))
-                                                .child("Сохранить носители")
+                                                .child("Сохранить диск и UEFI")
                                                 .when(!busy && media.complete(), |b| {
                                                     b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                                                         this.save_media(cx);
