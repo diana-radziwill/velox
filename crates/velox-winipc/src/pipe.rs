@@ -14,9 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{
-        ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree,
-    },
+    Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree},
     Security::{
         Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES,
     },
@@ -185,13 +183,18 @@ impl Server {
         let mut session = 0;
         // SAFETY: session — валидный out-pointer, handle живой.
         if unsafe { GetNamedPipeClientSessionId(raw, &mut session) } == 0 {
-            report(&format!("Get client session failed: {}", io::Error::last_os_error()));
+            report(&format!(
+                "Get client session failed: {}",
+                io::Error::last_os_error()
+            ));
             return;
         }
         // SAFETY: функция без указателей.
         let active = unsafe { WTSGetActiveConsoleSessionId() };
         if session == 0 || session == u32::MAX || session != active {
-            report(&format!("Rejected session {session}; active console {active}"));
+            report(&format!(
+                "Rejected session {session}; active console {active}"
+            ));
             return;
         }
         let deadline = Instant::now() + Duration::from_secs(1);
