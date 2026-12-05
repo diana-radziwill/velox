@@ -20,7 +20,7 @@ mkdir "$stage/files"
 unzip -p "$archive" velox-guest-agent.exe > "$stage/files/velox-guest-agent.exe"
 test -s "$stage/files/velox-guest-agent.exe"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-cp "$script_dir/../apps/velox-guest-agent/guest-tools.ps1" "$stage/files/"
+cp "$script_dir/../apps/velox-guest-agent/"{guest-tools.ps1,diagnostics.ps1,Install.cmd,Diagnostics.cmd} "$stage/files/"
 if (( $# == 3 )); then
     driver="$(realpath -e -- "$3")"
     xorriso -osirrox on -indev "$driver" \

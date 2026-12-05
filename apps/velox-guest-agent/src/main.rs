@@ -30,7 +30,8 @@ fn mode(args: &[String]) -> Option<Mode> {
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match mode(&args) {
-        Some(Mode::Console | Mode::Worker) => transport::run(),
+        Some(Mode::Console) => transport::run(false),
+        Some(Mode::Worker) => transport::run(true),
         Some(Mode::Service) => {
             if let Err(error) = service::dispatch() {
                 eprintln!("Windows service failed: {error}");

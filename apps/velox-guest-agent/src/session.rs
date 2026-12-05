@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 use velox_protocol::{Frame, Message, read_frame, write_frame};
 
 /// Отвечает на Hello/Ping; новое Hello начинает новую логическую сессию.
-pub fn serve(port: &mut (impl Read + Write)) -> io::Result<()> {
+pub fn serve(port: &mut (impl Read + Write), mut on_handshake: impl FnMut()) -> io::Result<()> {
     let mut connected = false;
     loop {
         let frame = read_frame(port)?;
@@ -23,6 +23,7 @@ pub fn serve(port: &mut (impl Read + Write)) -> io::Result<()> {
                 ));
             }
         };
+        let handshake = matches!(&message, Message::HelloAck { .. });
         write_frame(
             port,
             &Frame {
@@ -30,6 +31,9 @@ pub fn serve(port: &mut (impl Read + Write)) -> io::Result<()> {
                 message,
             },
         )?;
+        if handshake {
+            on_handshake();
+        }
     }
 }
 
@@ -77,7 +81,7 @@ mod tests {
             output: Vec::new(),
         };
         assert_eq!(
-            serve(&mut port).unwrap_err().kind(),
+            serve(&mut port, || {}).unwrap_err().kind(),
             io::ErrorKind::UnexpectedEof
         );
         let mut output = port.output.as_slice();
@@ -116,7 +120,7 @@ mod tests {
             output: Vec::new(),
         };
         assert_eq!(
-            serve(&mut port).unwrap_err().kind(),
+            serve(&mut port, || {}).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
         assert!(port.output.is_empty());
