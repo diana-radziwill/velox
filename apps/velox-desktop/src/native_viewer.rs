@@ -3,7 +3,11 @@
 //! Получает кадры от локального RFB transport, без remote-viewer.
 //! Принимает BGRA8 кадры и передаёт их GPUI без PNG encode/decode.
 
+mod keyboard;
+mod wayland_input;
+
 use crate::rfb::{Event, Frame, Input, ResizeStatus, Viewer};
+use wayland_input::WaylandKeyboard;
 use gpui::{
     App, Bounds, Context, CursorStyle, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
@@ -97,6 +101,8 @@ pub struct NativeViewer {
     title: String,
     transport: Viewer,
     focus: FocusHandle,
+    raw_keyboard: Option<WaylandKeyboard>,
+    raw_keyboard_initialized: bool,
     image: Option<Arc<RenderImage>>,
     /// GPUI хранит изображения в GPU-атласе, даже после удаления Arc.
     /// Каждую заменённую текстуру нужно явно удалить через Window::drop_image.
@@ -137,6 +143,9 @@ impl NativeViewer {
                 Timer::after(Duration::from_millis(16)).await;
                 if this
                     .update(cx, |viewer, cx| {
+                        if let Some(raw) = &mut viewer.raw_keyboard {
+                            raw.poll(&viewer.transport);
+                        }
                         if let Some(event) = viewer.transport.poll() {
                             match event {
                                 Event::Frame(frame) => {
@@ -157,6 +166,7 @@ impl NativeViewer {
                                 }
                                 Event::Disconnected(error) => {
                                     viewer.disconnected = true;
+                                    viewer.release_guest_input();
                                     viewer.status = format!("Соединение завершено: {error}");
                                 }
                             }
@@ -214,6 +224,8 @@ impl NativeViewer {
             title,
             transport,
             focus: cx.focus_handle(),
+            raw_keyboard: None,
+            raw_keyboard_initialized: false,
             image: None,
             images_to_drop: Vec::new(),
             width: 0,
@@ -256,6 +268,9 @@ impl NativeViewer {
 
     /// Отпускает физические клавиши и модификаторы при потере захвата.
     fn release_guest_input(&mut self) {
+        if let Some(raw) = &mut self.raw_keyboard {
+            raw.set_capture(false, &self.transport);
+        }
         for (_, (symbol, scancode)) in std::mem::take(&mut self.pressed_keys) {
             self.transport.send_key(symbol, scancode, false);
         }
@@ -276,6 +291,14 @@ impl NativeViewer {
             });
         }
         self.guest_hovered = false;
+    }
+
+    /// Обновляет захват по геометрии, фокусу окна и состоянию соединения.
+    fn refresh_keyboard(&mut self, window: &Window) {
+        if let Some(raw) = &mut self.raw_keyboard {
+            let requested = self.guest_hovered && window.is_window_active() && !self.disconnected;
+            raw.set_capture(requested, &self.transport);
+        }
     }
 
     /// Передаёт мышь, удерживая текущее состояние кнопок.
@@ -797,8 +820,21 @@ fn keysym(name: &str) -> Option<u32> {
     })
 }
 
+impl Drop for NativeViewer {
+    fn drop(&mut self) {
+        self.release_guest_input();
+    }
+}
+
 impl Render for NativeViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.raw_keyboard_initialized {
+            self.raw_keyboard_initialized = true;
+            match WaylandKeyboard::new(window) {
+                Ok(raw) => self.raw_keyboard = Some(raw),
+                Err(error) => eprintln!("Velox Viewer: raw keyboard: {error}"),
+            }
+        }
         // Потеря фокуса окна не должна оставлять Shift/Alt нажатым в Windows.
         if (!window.is_window_active() || !window.is_window_hovered())
             && (self.guest_hovered || !self.pressed_keys.is_empty() || self.buttons != 0)
@@ -823,15 +859,24 @@ impl Render for NativeViewer {
             self.pending_resolution = Some(viewport.requested_resolution());
         }
         self.viewport = viewport;
+        if window.is_window_active() && window.is_window_hovered() && !self.disconnected {
+            let position = window.mouse_position();
+            self.update_hover(f32::from(position.x), f32::from(position.y));
+        }
+        self.refresh_keyboard(window);
         let image = self.image.clone();
         let title = self.title.clone();
         let status = format!(
-            "XT:{} · колесо {}/{} · {}",
+            "XT:{} · {} · колесо {}/{} · {}",
             if self.transport.extended_keyboard_enabled() {
                 "да"
             } else {
                 "нет"
             },
+            self.raw_keyboard
+                .as_ref()
+                .map(WaylandKeyboard::status)
+                .unwrap_or_else(|| "GPUI fallback".into()),
             self.wheel_events,
             self.wheel_ticks,
             self.status
@@ -846,6 +891,7 @@ impl Render for NativeViewer {
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, window, cx| {
                 let previously_hovered = viewer.guest_hovered;
                 viewer.update_hover(f32::from(event.position.x), f32::from(event.position.y));
+                viewer.refresh_keyboard(window);
                 if viewer.guest_hovered && !previously_hovered && window.is_window_active() {
                     viewer.focus.focus(window);
                 }
@@ -864,13 +910,17 @@ impl Render for NativeViewer {
             }))
             .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, cx| {
                 if viewer.guest_hovered && window.is_window_active() {
-                    viewer.key_event(&event.keystroke, true);
+                    if viewer.raw_keyboard.is_none() {
+                        viewer.key_event(&event.keystroke, true);
+                    }
                     cx.stop_propagation();
                 }
             }))
             .on_key_up(cx.listener(|viewer, event: &KeyUpEvent, window, cx| {
                 if viewer.guest_hovered && window.is_window_active() {
-                    viewer.key_event(&event.keystroke, false);
+                    if viewer.raw_keyboard.is_none() {
+                        viewer.key_event(&event.keystroke, false);
+                    }
                     cx.stop_propagation();
                 }
             }))
@@ -901,8 +951,9 @@ impl Render for NativeViewer {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, _| {
+                    .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, window, _| {
                         viewer.pointer(f32::from(event.position.x), f32::from(event.position.y));
+                        viewer.refresh_keyboard(window);
                     }))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -910,6 +961,7 @@ impl Render for NativeViewer {
                             viewer.focus.focus(window);
                             viewer
                                 .pointer(f32::from(event.position.x), f32::from(event.position.y));
+                            viewer.refresh_keyboard(window);
                             viewer.button(event.button, true);
                         }),
                     )
@@ -927,6 +979,7 @@ impl Render for NativeViewer {
                             viewer.focus.focus(window);
                             viewer
                                 .pointer(f32::from(event.position.x), f32::from(event.position.y));
+                            viewer.refresh_keyboard(window);
                             viewer.button(event.button, true);
                         }),
                     )

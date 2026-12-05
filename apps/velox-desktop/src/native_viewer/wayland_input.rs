@@ -1,0 +1,323 @@
+//! Дополнительная очередь Wayland на соединении GPUI.
+//! Не читает /dev/input, не создаёт глобальный grab и не управляет чужими окнами.
+
+use super::keyboard::PressedKeys;
+use crate::rfb::{Input, Viewer};
+use gpui::Window;
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+use wayland_client::backend::{Backend, ObjectId};
+use wayland_client::protocol::{wl_keyboard, wl_registry, wl_seat, wl_surface};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
+    zwp_keyboard_shortcuts_inhibit_manager_v1 as manager,
+    zwp_keyboard_shortcuts_inhibitor_v1 as inhibitor,
+};
+
+const MAX_PENDING: usize = 512;
+
+/// Собственный wl_keyboard на том же seat и том же клиентском соединении.
+pub(super) struct WaylandKeyboard {
+    queue: EventQueue<State>,
+    state: State,
+    connection: Connection,
+}
+
+struct State {
+    surface: wl_surface::WlSurface,
+    seat: Option<(u32, wl_seat::WlSeat)>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    manager: Option<(u32, manager::ZwpKeyboardShortcutsInhibitManagerV1)>,
+    inhibitor: Option<inhibitor::ZwpKeyboardShortcutsInhibitorV1>,
+    requested: bool,
+    focused: bool,
+    inhibited: bool,
+    failed: bool,
+    pressed: PressedKeys,
+    pending: Vec<(u32, bool)>,
+}
+
+impl WaylandKeyboard {
+    /// Подключается к существующему wl_display, не забирая его у GPUI.
+    pub(super) fn new(window: &Window) -> Result<Self, String> {
+        let display = window.display_handle().map_err(|error| error.to_string())?;
+        let handle = window.window_handle().map_err(|error| error.to_string())?;
+        let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(handle)) =
+            (display.as_raw(), handle.as_raw())
+        else {
+            return Err("окно не Wayland".into());
+        };
+
+        // SAFETY: GPUI владеет display до завершения приложения; экземпляр
+        // создаётся и уничтожается в его UI-потоке вместе с NativeViewer.
+        // Backend в guest mode не закрывает соединение и не читает сокет.
+        let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
+        let connection = Connection::from_backend(backend);
+        // SAFETY: handle предоставлен живым окном GPUI и указывает на wl_surface.
+        // Только заимствуем proxy: не меняем его listener/queue и не уничтожаем.
+        let id = unsafe {
+            ObjectId::from_ptr(wl_surface::WlSurface::interface(), handle.surface.as_ptr().cast())
+        }
+        .map_err(|error| error.to_string())?;
+        let surface = wl_surface::WlSurface::from_id(&connection, id)
+            .map_err(|error| error.to_string())?;
+        let queue = connection.new_event_queue();
+        connection.display().get_registry(&queue.handle(), ());
+        let state = State {
+            surface,
+            seat: None,
+            keyboard: None,
+            manager: None,
+            inhibitor: None,
+            requested: false,
+            focused: false,
+            inhibited: false,
+            failed: false,
+            pressed: PressedKeys::default(),
+            pending: Vec::new(),
+        };
+        let _ = connection.flush();
+        Ok(Self {
+            queue,
+            state,
+            connection,
+        })
+    }
+
+    /// Синхронизирует запрос захвата с фокусом и областью изображения.
+    pub(super) fn set_capture(&mut self, requested: bool, transport: &Viewer) {
+        self.state.requested = requested && transport.extended_keyboard_enabled();
+        self.state.refresh(&self.queue.handle());
+        self.deliver(transport);
+        let _ = self.connection.flush();
+    }
+
+    /// Обрабатывает уже прочитанные GPUI события без блокирующего чтения.
+    pub(super) fn poll(&mut self, transport: &Viewer) {
+        if self.queue.dispatch_pending(&mut self.state).is_err() {
+            self.state.failed = true;
+            self.state.requested = false;
+        }
+        self.state.refresh(&self.queue.handle());
+        self.deliver(transport);
+        let _ = self.connection.flush();
+    }
+
+    /// Передаёт только физические события, без RFB keysym fallback.
+    fn deliver(&mut self, transport: &Viewer) {
+        for (scancode, down) in self.state.pending.drain(..) {
+            transport.send(Input::ScanKey {
+                keysym: 0,
+                scancode,
+                down,
+            });
+        }
+    }
+
+    /// Отображает фактическое подтверждение compositor, а не только запрос.
+    pub(super) fn status(&self) -> String {
+        let state = &self.state;
+        let capture = if state.failed {
+            "ошибка"
+        } else if state.keyboard.is_none() {
+            "ожидание seat"
+        } else if state.inhibited {
+            "захват активен"
+        } else if state.inhibitor.is_some() {
+            "запрошен"
+        } else if state.manager.is_none() {
+            "inhibit недоступен"
+        } else {
+            "свободно"
+        };
+        format!("Wayland raw: {capture} · клавиш {}", state.pressed.len())
+    }
+}
+
+impl State {
+    /// Сбрасывает нажатые клавиши и отключает inhibitor при выходе из гостя.
+    fn refresh(&mut self, qh: &QueueHandle<Self>) {
+        if !self.requested || !self.focused || self.failed || self.keyboard.is_none() {
+            self.pending.extend(self.pressed.release());
+            self.clear_inhibitor();
+            return;
+        }
+        if self.inhibitor.is_none()
+            && let (Some((_, manager)), Some((_, seat))) = (&self.manager, &self.seat)
+        {
+            self.inhibitor = Some(manager.inhibit_shortcuts(&self.surface, seat, qh, ()));
+        }
+    }
+
+    /// Уничтожает только собственный inhibitor и возвращает хоткеи хосту.
+    fn clear_inhibitor(&mut self) {
+        if let Some(inhibitor) = self.inhibitor.take() {
+            inhibitor.destroy();
+        }
+        self.inhibited = false;
+    }
+
+    /// Освобождает состояние при исчезновении физической клавиатуры.
+    fn clear_keyboard(&mut self) {
+        self.focused = false;
+        self.pending.extend(self.pressed.release());
+        self.clear_inhibitor();
+        if let Some(keyboard) = self.keyboard.take()
+            && keyboard.version() >= 3
+        {
+            keyboard.release();
+        }
+    }
+}
+
+impl Drop for WaylandKeyboard {
+    fn drop(&mut self) {
+        self.state.clear_keyboard();
+        if let Some((_, manager)) = self.state.manager.take() {
+            manager.destroy();
+        }
+        if let Some((_, seat)) = self.state.seat.take()
+            && seat.version() >= 5
+        {
+            seat.release();
+        }
+        let _ = self.connection.flush();
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for State {
+    fn event(
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if interface == "wl_seat" && state.seat.is_none() => {
+                state.seat = Some((name, registry.bind(name, version.min(7), qh, ())));
+            }
+            wl_registry::Event::Global {
+                name,
+                interface,
+                ..
+            } if interface == "zwp_keyboard_shortcuts_inhibit_manager_v1"
+                && state.manager.is_none() =>
+            {
+                state.manager = Some((name, registry.bind(name, 1, qh, ())));
+            }
+            wl_registry::Event::GlobalRemove { name } => {
+                if state.seat.as_ref().is_some_and(|(id, _)| *id == name) {
+                    state.clear_keyboard();
+                    if let Some((_, seat)) = state.seat.take()
+                        && seat.version() >= 5
+                    {
+                        seat.release();
+                    }
+                }
+                if state.manager.as_ref().is_some_and(|(id, _)| *id == name) {
+                    state.clear_inhibitor();
+                    if let Some((_, manager)) = state.manager.take() {
+                        manager.destroy();
+                    }
+                }
+            }
+            _ => {}
+        }
+        state.refresh(qh);
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for State {
+    fn event(
+        state: &mut Self,
+        seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(capabilities),
+        } = event
+        {
+            if capabilities.contains(wl_seat::Capability::Keyboard) {
+                if state.keyboard.is_none() {
+                    state.keyboard = Some(seat.get_keyboard(qh, ()));
+                }
+            } else {
+                state.clear_keyboard();
+            }
+        }
+        state.refresh(qh);
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
+    fn event(
+        state: &mut Self,
+        keyboard: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if state.keyboard.as_ref() != Some(keyboard) {
+            return;
+        }
+        match event {
+            wl_keyboard::Event::Enter { surface, .. } => {
+                state.focused = surface.id() == state.surface.id();
+            }
+            wl_keyboard::Event::Leave { .. } => state.focused = false,
+            wl_keyboard::Event::Key {
+                key,
+                state: WEnum::Value(key_state),
+                ..
+            } if state.requested && state.focused && !state.failed => {
+                // Не храним и не обрабатываем клавиши вне захваченного изображения.
+                if state.pending.len() >= MAX_PENDING {
+                    state.failed = true;
+                } else if let Some(event) = state
+                    .pressed
+                    .change(key, key_state == wl_keyboard::KeyState::Pressed)
+                {
+                    state.pending.push(event);
+                }
+            }
+            _ => {}
+        }
+        state.refresh(qh);
+    }
+}
+
+impl Dispatch<manager::ZwpKeyboardShortcutsInhibitManagerV1, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &manager::ZwpKeyboardShortcutsInhibitManagerV1,
+        _: manager::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<inhibitor::ZwpKeyboardShortcutsInhibitorV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &inhibitor::ZwpKeyboardShortcutsInhibitorV1,
+        event: inhibitor::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if state.inhibitor.as_ref() == Some(proxy) {
+            state.inhibited = matches!(event, inhibitor::Event::Active);
+        }
+    }
+}

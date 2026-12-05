@@ -299,9 +299,11 @@ fn handshake(stream: &mut UnixStream) -> io::Result<(u16, u16)> {
     // QEMU выдаёт BGRX little-endian; предыдущий big-endian=1 искажал цвета.
     stream.write_all(&BGRX_PIXEL_FORMAT)?;
     // Raw (0), DesktopSize (-223), ExtendedDesktopSize (-308) и
-    // QEMU ExtendedKeyEvent (-258), подтверждаемый сервером отдельным rect.
+    // QEMU ExtendedKeyEvent (-258) и LED state (-261). Последний отключает
+    // эвристику QEMU, которая иначе сама переключает Caps Lock и Num Lock.
     stream.write_all(&[
-        2, 0, 0, 4, 0, 0, 0, 0, 255, 255, 255, 33, 255, 255, 254, 204, 255, 255, 254, 254,
+        2, 0, 0, 5, 0, 0, 0, 0, 255, 255, 255, 33, 255, 255, 254, 204, 255, 255, 254, 254,
+        255, 255, 254, 251,
     ])?;
     request_frame(stream, width, height, false)?;
     Ok((width, height))
@@ -356,6 +358,12 @@ fn read_frames_with_size(
                     let rw = read_u16(&mut stream)?;
                     let rh = read_u16(&mut stream)?;
                     let encoding = read_u32(&mut stream)? as i32;
+                    if encoding == -261 {
+                        // Один байт guest LED mask; не синхронизируем его с Linux.
+                        let mut leds = [0u8; 1];
+                        stream.read_exact(&mut leds)?;
+                        continue;
+                    }
                     if encoding == -258 {
                         // Сервер подтвердил расширение, не отправляем
                         // scancode-пакеты раньше этого события.
