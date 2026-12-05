@@ -8,8 +8,9 @@ mod side_mouse;
 mod wayland_input;
 
 use crate::rfb::{Event, Frame, Input, ResizeStatus, Viewer};
+use crate::ui::capture::CaptureIndicator;
 use gpui::{
-    App, Bounds, Context, CursorStyle, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
+    App, Bounds, Context, CursorStyle, Entity, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
     Render, RenderImage, ScrollDelta, ScrollWheelEvent, Timer, Window, WindowBounds, WindowOptions,
     div, img, prelude::*, px, rgb, size,
@@ -22,7 +23,17 @@ use wayland_input::WaylandKeyboard;
 
 const VIEWPORT_MARGIN: f32 = 24.0;
 const HEADER_HEIGHT: f32 = 68.0;
-const FOOTER_HEIGHT: f32 = 56.0;
+const FOOTER_HEIGHT: f32 = 24.0;
+
+/// Подтверждённое состояние захвата, независимо от отображения и кадров.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureState {
+    Free,
+    Pending,
+    Captured,
+    Limited,
+    Error,
+}
 
 /// Фактический прямоугольник под изображение, в координатах окна GPUI.
 /// Геометрия для событий мыши и изображений рассчитывается одинаково.
@@ -42,6 +53,16 @@ impl Viewport {
             top: HEADER_HEIGHT + VIEWPORT_MARGIN,
             width: (window_width - 2.0 * VIEWPORT_MARGIN).max(1.0),
             height: (window_height - HEADER_HEIGHT - VIEWPORT_MARGIN - FOOTER_HEIGHT).max(1.0),
+        }
+    }
+
+    /// Встроенный Viewer использует всю рабочую область после заголовка; статус в общем footer.
+    fn from_region(left: f32, top: f32, width: f32, height: f32, header: f32) -> Self {
+        Self {
+            left,
+            top: top + header,
+            width: width.max(1.0),
+            height: (height - header).max(1.0),
         }
     }
 
@@ -104,6 +125,7 @@ pub struct NativeViewer {
     focus: FocusHandle,
     raw_keyboard: Option<WaylandKeyboard>,
     raw_keyboard_initialized: bool,
+    capture_indicator: Entity<CaptureIndicator>,
     image: Option<Arc<RenderImage>>,
     /// GPUI хранит изображения в GPU-атласе, даже после удаления Arc.
     /// Каждую заменённую текстуру нужно явно удалить через Window::drop_image.
@@ -178,6 +200,7 @@ impl NativeViewer {
                             }
                             cx.notify();
                         }
+                        viewer.sync_capture_indicator(cx);
                         // После окончания drag-resize отправляем только один запрос.
                         if let Some((width, height)) = viewer.pending_resolution {
                             if viewer.resize_changed_at.elapsed() >= Duration::from_millis(700) {
@@ -232,6 +255,7 @@ impl NativeViewer {
             focus: cx.focus_handle(),
             raw_keyboard: None,
             raw_keyboard_initialized: false,
+            capture_indicator: cx.new(|_| CaptureIndicator::new()),
             image: None,
             images_to_drop: Vec::new(),
             width: 0,
@@ -269,10 +293,37 @@ impl NativeViewer {
     }
 
     /// Обрабатывает движение над всем главным окном, включая toolbar/sidebar.
-    pub(crate) fn parent_pointer(&mut self, x: f32, y: f32, window: &Window) {
+    pub(crate) fn parent_pointer(&mut self, x: f32, y: f32, window: &Window, cx: &mut Context<Self>) {
         if self.guest_hovered && self.guest_position(x, y).is_none() {
             self.release_guest_input();
             self.refresh_keyboard(window);
+            self.sync_capture_indicator(cx);
+        }
+    }
+
+    /// Возвращает независимый компонент статус-бара для родительского окна.
+    pub(crate) fn capture_indicator(&self) -> Entity<CaptureIndicator> {
+        self.capture_indicator.clone()
+    }
+
+    /// Обновляет только индикатор при смене состояния, не перерисовывая Desktop на каждый кадр.
+    fn sync_capture_indicator(&self, cx: &mut Context<Self>) {
+        let state = if self.disconnected || !self.guest_hovered {
+            CaptureState::Free
+        } else if let Some(raw) = &self.raw_keyboard {
+            if self.transport.extended_keyboard_enabled() {
+                raw.capture_state()
+            } else {
+                CaptureState::Limited
+            }
+        } else {
+            CaptureState::Limited
+        };
+        if self.capture_indicator.read(cx).state() != state {
+            self.capture_indicator.update(cx, |indicator, cx| {
+                indicator.set_state(state);
+                cx.notify();
+            });
         }
     }
 
@@ -407,20 +458,6 @@ impl NativeViewer {
                     self.transport.send_key(symbol, code, false);
                 }
             }
-        }
-    }
-
-    /// Специальная комбинация отправляется напрямую, даже если Hyprland
-    /// перехватывает соответствующий физический хоткей на хосте.
-    fn send_shortcut(&mut self, keys: &[u32]) {
-        self.release_guest_input();
-        for &keysym in keys {
-            self.transport
-                .send_key(keysym, xt_scancode("", keysym), true);
-        }
-        for &keysym in keys.iter().rev() {
-            self.transport
-                .send_key(keysym, xt_scancode("", keysym), false);
         }
     }
 
@@ -900,17 +937,12 @@ impl Render for NativeViewer {
             f32::from(size.height),
         ));
         let (margin, header, footer) = if embedded {
-            (0.0, 26.0, 28.0)
+            (0.0, 26.0, 0.0)
         } else {
             (VIEWPORT_MARGIN, HEADER_HEIGHT, FOOTER_HEIGHT)
         };
         let viewport = if embedded {
-            Viewport {
-                left,
-                top: top + header,
-                width: width.max(1.0),
-                height: (height - header - footer).max(1.0),
-            }
+            Viewport::from_region(left, top, width, height, header)
         } else {
             Viewport::from_window(width, height)
         };
@@ -926,6 +958,7 @@ impl Render for NativeViewer {
             self.update_hover(f32::from(position.x), f32::from(position.y));
         }
         self.refresh_keyboard(window);
+        self.sync_capture_indicator(cx);
         let image = self.image.clone();
         let title = self.title.clone();
         let status = format!(
@@ -943,7 +976,6 @@ impl Render for NativeViewer {
             self.wheel_ticks,
             self.status
         );
-        let guest_hovered = self.guest_hovered;
         div()
             .size_full()
             .when(embedded, |panel| {
@@ -1000,14 +1032,16 @@ impl Render for NativeViewer {
                     .flex_shrink_0()
                     .px_2()
                     .flex()
-                    .justify_between()
+                    .gap_3()
                     .items_center()
+                    .overflow_hidden()
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_color(rgb(0xe9eff9))
                             .child(format!("Velox Viewer — {title}")),
                     )
-                    .child(div().text_sm().text_color(rgb(0x9aa9bd)).child(status)),
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().text_size(px(11.)).text_color(rgb(0x9aa9bd)).child(status)),
             )
             .child(
                 div()
@@ -1072,83 +1106,18 @@ impl Render for NativeViewer {
                         )
                     }),
             )
-            .child(
-                div()
-                    .h(px(footer))
-                    .flex_shrink_0()
-                    .px_2()
-                    .text_sm()
-                    .text_color(rgb(0x9aa9bd))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .overflow_hidden()
-                    .child(if guest_hovered {
-                        "Windows: захват клавиш"
-                    } else {
-                        "Linux: клавиши свободны"
-                    })
-                    .child(
-                        div()
-                            .id("shortcut-alt-tab")
-                            .p_1()
-                            .border_1()
-                            .border_color(rgb(0x59677b))
-                            .cursor_pointer()
-                            .child("Alt+Tab")
-                            .on_click(cx.listener(|viewer, _, _, _| {
-                                viewer.send_shortcut(&[0xffe9, 0xff09]);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("shortcut-win-tab")
-                            .p_1()
-                            .border_1()
-                            .border_color(rgb(0x59677b))
-                            .cursor_pointer()
-                            .child("Win+Tab")
-                            .on_click(cx.listener(|viewer, _, _, _| {
-                                viewer.send_shortcut(&[0xffeb, 0xff09]);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("shortcut-alt-shift")
-                            .p_1()
-                            .border_1()
-                            .border_color(rgb(0x59677b))
-                            .cursor_pointer()
-                            .child("Alt+Shift")
-                            .on_click(cx.listener(|viewer, _, _, _| {
-                                viewer.send_shortcut(&[0xffe9, 0xffe1]);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("shortcut-win-space")
-                            .p_1()
-                            .border_1()
-                            .border_color(rgb(0x59677b))
-                            .cursor_pointer()
-                            .child("Win+Space")
-                            .on_click(cx.listener(|viewer, _, _, _| {
-                                viewer.send_shortcut(&[0xffeb, 0x20]);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("shortcut-ctrl-alt-del")
-                            .p_1()
-                            .border_1()
-                            .border_color(rgb(0x59677b))
-                            .cursor_pointer()
-                            .child("Ctrl+Alt+Del")
-                            .on_click(cx.listener(|viewer, _, _, _| {
-                                viewer.send_shortcut(&[0xffe3, 0xffe9, 0xffff]);
-                            })),
-                    ),
-            )
+            .when(!embedded, |panel| {
+                panel.child(
+                    div()
+                        .h(px(footer))
+                        .flex_shrink_0()
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .child(self.capture_indicator.clone()),
+                )
+            })
     }
 }
 
@@ -1215,10 +1184,19 @@ mod tests {
         assert_eq!(initial.left, 24.0);
         assert_eq!(initial.top, 92.0);
         assert_eq!(initial.width, 1002.0);
-        assert_eq!(initial.height, 602.0);
+        assert_eq!(initial.height, 634.0);
         let resized = Viewport::from_window(1450.0, 950.0);
         assert_eq!(resized.width, 1402.0);
-        assert_eq!(resized.height, 802.0);
+        assert_eq!(resized.height, 834.0);
+    }
+
+    #[test]
+    fn embedded_viewport_reclaims_shortcut_panel_space() {
+        let viewport = Viewport::from_region(250.0, 94.0, 800.0, 562.0, 26.0);
+        assert_eq!((viewport.left, viewport.top), (250.0, 120.0));
+        assert_eq!((viewport.width, viewport.height), (800.0, 536.0));
+        assert_eq!(viewport.guest_position(650.0, 655.0, 800, 536), Some((400, 535)));
+        assert_eq!(viewport.guest_position(650.0, 656.0, 800, 536), None);
     }
 
     #[test]

@@ -19,3 +19,8 @@
 - Форматирование, компиляция, Clippy и тесты должны проходить в Linux CI до завершения этапа.
 - Новые архитектурные решения — в `docs/decisions/`, документацию обновлять вместе с кодом.
 - Зависимости и лицензии проверять на совместимость с GPL-3.0-or-later.
+
+## Desktop UI (GPUI)
+- Обязательная спецификация: [UI_STANDARDS.md](UI_STANDARDS.md); карта компонентов и поведение — [docs/development/desktop-ui.md](docs/development/desktop-ui.md).
+- Общая тема и компоненты в `apps/velox-desktop/src/ui/`; новый код не должен дублировать палитру, состояния и оформление действий.
+- Desktop — отдельный Cargo workspace. Для его изменений применять rustfmt, cargo check и cargo test с `--manifest-path apps/velox-desktop/Cargo.toml`, проверять Desktop CI; реальный Wayland/Viewer проверять отдельно.

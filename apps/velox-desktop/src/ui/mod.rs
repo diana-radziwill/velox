@@ -1,4 +1,5 @@
 //! Компактная оболочка Desktop. Состояние и IPC остаются в Desktop.
+pub(crate) mod capture;
 mod settings;
 mod theme;
 
@@ -87,17 +88,6 @@ impl Desktop {
                 |this, _, _, cx| {
                     this.page(Page::Settings);
                     this.creating = true;
-                    cx.notify();
-                },
-            ))
-            .child(button(
-                "edit",
-                "edit",
-                TEXT,
-                !busy && vm.is_some(),
-                cx,
-                |this, _, _, cx| {
-                    this.page(Page::Settings);
                     cx.notify();
                 },
             ))
@@ -421,6 +411,7 @@ impl Render for Desktop {
         if let Some(view) = &embedded {
             view.update(cx, |viewer, cx| viewer.set_region(region, cx));
         }
+        let capture_indicator = embedded.as_ref().map(|viewer| viewer.read(cx).capture_indicator());
         let page = self.page;
         let busy = self.action_busy;
         let can_view = vm
@@ -436,11 +427,12 @@ impl Render for Desktop {
             .flex_col()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if let Some((_, viewer)) = &this.embedded {
-                    viewer.update(cx, |viewer, _| {
+                    viewer.update(cx, |viewer, cx| {
                         viewer.parent_pointer(
                             f32::from(event.position.x),
                             f32::from(event.position.y),
                             window,
+                            cx,
                         )
                     });
                 }
@@ -582,11 +574,13 @@ impl Render for Desktop {
                     .text_size(px(11.))
                     .text_color(rgb(MUTED))
                     .overflow_hidden()
-                    .child(
+                    .gap_3()
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(
                         self.active_operation
                             .as_ref()
                             .map_or_else(|| self.message.clone(), |op| format!("{op}…")),
-                    ),
+                    )
+                    .when_some(capture_indicator, |bar, indicator| bar.child(indicator)),
             )
     }
 }

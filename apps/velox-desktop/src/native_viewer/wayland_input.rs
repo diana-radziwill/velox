@@ -1,6 +1,7 @@
 //! Дополнительная очередь Wayland на соединении GPUI.
 //! Не читает /dev/input, не создаёт глобальный grab и не управляет чужими окнами.
 
+use super::CaptureState;
 use super::keyboard::PressedKeys;
 use super::side_mouse::{SIDE_BUTTONS, SideButton, SideMouse};
 use crate::rfb::{Input, Viewer};
@@ -133,6 +134,22 @@ impl WaylandKeyboard {
     fn deliver_side_mouse(&mut self) {
         for (button, down) in self.state.side_pending.drain(..) {
             self.side_mouse.send(button, down);
+        }
+    }
+
+    /// Краткое состояние для UI; Active от compositor обязателен для полного захвата.
+    pub(super) fn capture_state(&self) -> CaptureState {
+        let state = &self.state;
+        if state.failed {
+            CaptureState::Error
+        } else if !state.requested || !state.focused || !state.pointer_inside {
+            CaptureState::Free
+        } else if state.inhibited {
+            CaptureState::Captured
+        } else if state.keyboard.is_none() || state.inhibitor.is_some() {
+            CaptureState::Pending
+        } else {
+            CaptureState::Limited
         }
     }
 
