@@ -792,6 +792,18 @@ impl Render for NativeViewer {
                     )
                     .child(
                         div()
+                            .id("shortcut-win-tab")
+                            .p_1()
+                            .border_1()
+                            .border_color(rgb(0x59677b))
+                            .cursor_pointer()
+                            .child("Win+Tab")
+                            .on_click(cx.listener(|viewer, _, _, _| {
+                                viewer.send_shortcut(&[0xffeb, 0xff09]);
+                            }))
+                    )
+                    .child(
+                        div()
                             .id("shortcut-ctrl-alt-del")
                             .p_1()
                             .border_1()
