@@ -319,9 +319,14 @@ impl NativeViewer {
         let name = physical_key_name(&stroke.key);
         let mut events = keyboard_events(&mut self.sent_modifiers, stroke, down);
         for event in events.drain(..) {
-            if let Input::Key { keysym, down: event_down } = event {
+            if let Input::Key {
+                keysym,
+                down: event_down,
+            } = event
+            {
                 if is_modifier_keysym(keysym) {
-                    self.transport.send_key(keysym, xt_scancode("", keysym), event_down);
+                    self.transport
+                        .send_key(keysym, xt_scancode("", keysym), event_down);
                     continue;
                 }
                 let code = xt_scancode(&name, keysym);
@@ -333,10 +338,7 @@ impl NativeViewer {
                     }
                     self.transport.send_key(keysym, code, true);
                 } else {
-                    let (symbol, code) = self
-                        .pressed_keys
-                        .remove(&name)
-                        .unwrap_or((keysym, code));
+                    let (symbol, code) = self.pressed_keys.remove(&name).unwrap_or((keysym, code));
                     self.transport.send_key(symbol, code, false);
                 }
             }
@@ -1381,8 +1383,14 @@ mod tests {
         assert!(matches!(
             events.as_slice(),
             [
-                Input::Key { keysym: 0xffe1, down: true },
-                Input::Key { keysym: 0x32, down: true }
+                Input::Key {
+                    keysym: 0xffe1,
+                    down: true
+                },
+                Input::Key {
+                    keysym: 0x32,
+                    down: true
+                }
             ]
         ));
     }
@@ -1398,8 +1406,10 @@ mod tests {
         let events = keyboard_events(&mut current, &stroke, true);
         assert!(matches!(
             events.last(),
-            Some(Input::Key { keysym: 0x31, down: true })
+            Some(Input::Key {
+                keysym: 0x31,
+                down: true
+            })
         ));
     }
-
 }
