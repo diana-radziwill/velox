@@ -656,7 +656,7 @@ impl Render for NativeViewer {
         self.viewport = viewport;
         let image = self.image.clone();
         let title = self.title.clone();
-        let status = format!("{} · wheel {}/{}", self.status, self.wheel_events, self.wheel_ticks);
+        let status = format!("колесо {}/{} · {}", self.wheel_events, self.wheel_ticks, self.status);
         let guest_hovered = self.guest_hovered;
         div()
             .size_full()
@@ -774,9 +774,9 @@ impl Render for NativeViewer {
                     .items_center()
                     .gap_3()
                     .child(if guest_hovered {
-                        "Ввод в Windows · выведи мышь из экрана, чтобы освободить клавиатуру"
+                        "Windows: захват клавиш"
                     } else {
-                        "Ввод Linux · наведи мышь на экран Windows для захвата"
+                        "Linux: клавиши свободны"
                     })
                     .child(
                         div()
