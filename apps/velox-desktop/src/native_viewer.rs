@@ -947,7 +947,12 @@ impl Render for NativeViewer {
         div()
             .size_full()
             .when(embedded, |panel| {
-                panel.w(px(width)).h(px(height)).flex_shrink_0().min_h(px(0.)).min_w(px(0.))
+                panel
+                    .w(px(width))
+                    .h(px(height))
+                    .flex_shrink_0()
+                    .min_h(px(0.))
+                    .min_w(px(0.))
             })
             .bg(rgb(0x181818))
             .flex()

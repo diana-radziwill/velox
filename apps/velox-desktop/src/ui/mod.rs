@@ -384,8 +384,8 @@ impl Desktop {
     /// Снимает захват и освобождает GPU при уходе из Viewer.
     fn reconcile_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let keep = self.embedded.as_ref().is_some_and(|(id, viewer)| {
-            !viewer.read(cx).is_disconnected() &&
-            self.page == Page::Viewer
+            !viewer.read(cx).is_disconnected()
+                && self.page == Page::Viewer
                 && self.selected.as_ref() == Some(id)
                 && self
                     .machines
