@@ -76,15 +76,15 @@ fn verify_owner(pipe: &File) -> io::Result<()> {
     }
 }
 
-/// Открывает только локальный pipe и проверяет его владельца.
-fn open_client() -> io::Result<File> {
+/// Открывает только локальный pipe с явной маской доступа.
+fn open_client(access: u32) -> io::Result<File> {
     let name: Vec<u16> = NAME.encode_utf16().chain([0]).collect();
     // SAFETY: NUL-terminated name, no inherited handle or template. Explicit
     // access and sharing avoid implicit file flags from std::fs::OpenOptions.
     let raw = unsafe {
         CreateFileW(
             name.as_ptr(),
-            CLIENT_ACCESS,
+            access,
             0,
             null(),
             OPEN_EXISTING,
@@ -94,19 +94,17 @@ fn open_client() -> io::Result<File> {
     };
     if raw == INVALID_HANDLE_VALUE {
         return Err(io::Error::other(format!(
-            "Open pipe (access 0x{CLIENT_ACCESS:08x}): {}",
+            "Open pipe (access 0x{access:08x}): {}",
             io::Error::last_os_error()
         )));
     }
     // SAFETY: successful CreateFileW returns a uniquely owned handle.
-    let pipe = unsafe { File::from_raw_handle(raw) };
-    verify_owner(&pipe)?;
-    Ok(pipe)
+    Ok(unsafe { File::from_raw_handle(raw) })
 }
 
 /// Совместимый heartbeat без обмена содержимым.
 pub fn heartbeat() -> io::Result<()> {
-    let mut pipe = open_client()?;
+    let mut pipe = open_client(CLIENT_ACCESS & !1)?;
     pipe.write_all(&[HEARTBEAT])?;
     thread::sleep(Duration::from_millis(500));
     Ok(())
@@ -117,7 +115,8 @@ pub fn heartbeat() -> io::Result<()> {
 pub fn clipboard_heartbeat(
     handle: impl FnOnce(Option<Option<String>>) -> Option<String>,
 ) -> io::Result<()> {
-    let mut pipe = open_client()?;
+    let mut pipe = open_client(CLIENT_ACCESS)?;
+    verify_owner(&pipe)?;
     pipe.write_all(&[CLIPBOARD_HEARTBEAT])?;
     let request = read_frame(&mut PipeReader::new(pipe.as_raw_handle()))?;
     let message = match request.message {

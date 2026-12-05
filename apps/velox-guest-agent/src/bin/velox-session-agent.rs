@@ -12,6 +12,9 @@ fn main() {
         if clipboard.is_none() {
             clipboard = velox_winipc::Clipboard::new().ok();
         }
+        if let Some(clipboard) = clipboard.as_ref() {
+            clipboard.pump();
+        }
         let message = match velox_winipc::clipboard_heartbeat(|request| {
             let Some(incoming) = request else {
                 tracker.reset();
@@ -31,13 +34,23 @@ fn main() {
             Ok(()) => "Heartbeat exchange completed".to_owned(),
             Err(error) => {
                 tracker.reset();
-                error.to_string()
+                match velox_winipc::heartbeat() {
+                    Ok(()) => format!("Clipboard channel failed; basic heartbeat sent: {error}"),
+                    Err(heartbeat_error) => {
+                        format!("Clipboard channel failed: {error}; heartbeat: {heartbeat_error}")
+                    }
+                }
             }
         };
         if let Some(path) = &status_path {
             let _ = std::fs::write(path, format!("PID: {}\n{message}\n", std::process::id()));
         }
-        std::thread::sleep(std::time::Duration::from_millis(700));
+        for _ in 0..14 {
+            if let Some(clipboard) = clipboard.as_ref() {
+                clipboard.pump();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 }
 

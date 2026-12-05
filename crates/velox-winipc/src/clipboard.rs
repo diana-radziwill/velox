@@ -14,7 +14,10 @@ use windows_sys::Win32::{
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
         Ole::CF_UNICODETEXT,
     },
-    UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow},
+    UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        TranslateMessage,
+    },
 };
 
 /// Скрытое окно — владелец clipboard при EmptyClipboard/SetClipboardData.
@@ -45,6 +48,22 @@ impl Clipboard {
             Err(io::Error::last_os_error())
         } else {
             Ok(Self(hwnd))
+        }
+    }
+
+    /// Обрабатывает сообщения скрытого владельца clipboard, не блокируя агент.
+    pub fn pump(&self) {
+        // SAFETY: MSG состоит из Win32 POD полей; PeekMessageW заполняет структуру.
+        let mut message: MSG = unsafe { std::mem::zeroed() };
+        for _ in 0..64 {
+            // SAFETY: HWND принадлежит текущему потоку; message живёт до Dispatch.
+            if unsafe { PeekMessageW(&mut message, self.0, 0, 0, PM_REMOVE) } == 0 {
+                break;
+            }
+            unsafe {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
         }
     }
 
