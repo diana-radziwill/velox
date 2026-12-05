@@ -12,7 +12,7 @@ use std::time::Duration;
 use velox_domain::VmConfig;
 use velox_qemu::{
     Accelerator, QemuProcess, TpmEmulator, WindowsIdentity, WindowsMedia, WindowsSecurity,
-    apply_windows_identity, apply_windows_security, build_windows_command,
+    WindowsVideo, apply_windows_identity, apply_windows_security, build_windows_command_with_video,
 };
 
 /// Тип запущенной сессии, чтобы тестовые команды не выключали Windows.
@@ -29,6 +29,15 @@ struct Session {
     /// Процесс swtpm освобождается только после завершения QEMU.
     _tpm: Option<SwtpmProcess>,
     guest: Option<GuestConnection>,
+}
+
+/// Параметры аппаратного профиля, сохраняемые отдельно для каждой ВМ.
+#[derive(Default)]
+pub struct WindowsLaunchOptions<'a> {
+    pub tpm2_enabled: bool,
+    pub secure_boot_enabled: bool,
+    pub identity: Option<&'a WindowsIdentity>,
+    pub video: WindowsVideo,
 }
 
 /// Владелец процессов QEMU на протяжении жизни пользовательского демона.
@@ -85,9 +94,7 @@ impl Supervisor {
         &mut self,
         config: &VmConfig,
         media: &WindowsMedia,
-        tpm2_enabled: bool,
-        secure_boot_enabled: bool,
-        identity: Option<&WindowsIdentity>,
+        options: WindowsLaunchOptions<'_>,
         state_dir: &Path,
     ) -> Result<(), String> {
         if config.memory_mib < 4096 {
@@ -95,21 +102,22 @@ impl Supervisor {
         }
         let id = &config.id.0;
         self.ensure_stopped(id)?;
-        let mut command = build_windows_command(config, media, Accelerator::Kvm)
-            .map_err(|error| error.to_string())?;
-        if let Some(identity) = identity {
+        let mut command =
+            build_windows_command_with_video(config, media, Accelerator::Kvm, options.video)
+                .map_err(|error| error.to_string())?;
+        if let Some(identity) = options.identity {
             apply_windows_identity(&mut command, identity)?;
         }
-        let tpm = if tpm2_enabled {
+        let tpm = if options.tpm2_enabled {
             Some(SwtpmProcess::start(id, state_dir)?)
         } else {
             None
         };
-        if secure_boot_enabled || tpm.is_some() {
+        if options.secure_boot_enabled || tpm.is_some() {
             apply_windows_security(
                 &mut command,
                 &WindowsSecurity {
-                    secure_boot: secure_boot_enabled,
+                    secure_boot: options.secure_boot_enabled,
                     tpm: tpm.as_ref().map(|process| TpmEmulator {
                         socket: process.socket().to_path_buf(),
                     }),
@@ -447,9 +455,7 @@ mod tests {
                 .start_windows(
                     &config,
                     &media,
-                    false,
-                    false,
-                    None,
+                    WindowsLaunchOptions::default(),
                     Path::new("/nonexistent")
                 )
                 .is_err()

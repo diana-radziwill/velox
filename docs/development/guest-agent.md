@@ -147,3 +147,16 @@ Windows API EnumDisplaySettingsW / ChangeDisplaySettingsW вызывается �
 ### Диагностика Dynamic Display
 
 Diagnostics.cmd показывает адаптер Windows и последний запрос в профиле Session Agent, включая перечисленные режимы, CDS_TEST, код ChangeDisplaySettings и фактический режим. Если доступен только текущий режим, запрос другого размера возвращает unsupported. Viewer показывает целевой размер, а при совпадении ближайшего режима с исходным — unchanged. На QEMU std VGA с UEFI Microsoft Basic Display Adapter может предоставлять только фиксированный режим GOP; см. https://github.com/virtio-win/kvm-guest-drivers-windows/tree/master/stdvga . Для смены режима нужен совместимый подписанный драйвер; Secure Boot и проверку подписей не отключать.
+
+### Экспериментальный VirtIO GPU
+
+Если Basic Display Adapter предоставляет один режим, используйте только доверенный
+пакет viogpudo для Windows 11 amd64 из официального virtio-win ISO. При необходимости
+заранее добавьте INF через pnputil в elevated PowerShell, пока работает VGA.
+В выключенной ВМ: `cargo run -p velox-cli -- vm-video-set windows-1 virtio`.
+Демон должен быть обновлён. Обычный Viewer остаётся RFB; QEMU -vga virtio (2D).
+При проблемах штатно выключите ВМ и выполните `cargo run -p velox-cli -- vm-video-set windows-1 std`.
+Старые конфигурации сохраняют std. Не отключайте Secure Boot и не устанавливайте
+неподписанные драйверы. При BitLocker заранее сохраните recovery key. Проверка
+работы GPU, доступных режимов и Viewer выполняется на реальном госте. Это не vGPU
+и не аппаратное ускорение DirectX. Произвольные режимы пока не гарантируются.

@@ -19,7 +19,10 @@ pub use identity::{WindowsIdentity, apply_windows_identity};
 pub use process::{ProcessError, QemuProcess};
 pub use qmp::{QmpClient, QmpError};
 pub use security::{TpmEmulator, WindowsSecurity, apply_windows_security};
-pub use windows::{WindowsMedia, WindowsPlanError, build_windows_command, initialize_uefi_vars};
+pub use windows::{
+    WindowsMedia, WindowsPlanError, WindowsVideo, build_windows_command,
+    build_windows_command_with_video, initialize_uefi_vars,
+};
 
 use std::ffi::OsString;
 use velox_config::{ValidationError, validate};

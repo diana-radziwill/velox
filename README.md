@@ -311,3 +311,5 @@ Tools в Windows включите `enable clipboard` в Settings / Integration.
 ### Экспериментальный Dynamic Display
 
 После обновления Guest Tools (+display1) в Viewer доступны fit, dynamic, pixel, fixed и fullscreen. Dynamic выбирает ближайший режим, доступный стандартному VGA драйверу Windows, а не произвольное разрешение. Fixed перебирает presets и показывает отказ драйвера. Pixel использует масштаб физического пикселя. Работа на реальном госте и DPI ещё требуют проверки.
+
+Экспериментальный выбор видео выключенной ВМ: `cargo run -p velox-cli -- vm-video-set windows-1 virtio` (VirtIO GPU 2D с совместимым драйвером viogpudo) или `std` для возврата к VGA. По умолчанию std; требуется практическая проверка.

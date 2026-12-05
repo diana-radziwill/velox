@@ -11,7 +11,7 @@ mod guest_connection;
 mod supervisor;
 mod swtpm;
 
-use supervisor::Supervisor;
+use supervisor::{Supervisor, WindowsLaunchOptions};
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -113,6 +113,7 @@ fn vm_json(vm: &VmConfig) -> Value {
 #[derive(Clone)]
 struct SavedVm {
     config: VmConfig,
+    video: velox_qemu::WindowsVideo,
     media: Option<WindowsMedia>,
     /// Включённый пользователем TPM 2.0, по умолчанию выключен.
     tpm2_enabled: bool,
@@ -391,6 +392,7 @@ fn saved_json(saved: &SavedVm) -> Value {
     if let Some(media) = &saved.media {
         result["media"] = media_json(media);
     }
+    result["video"] = json!(saved.video.as_str());
     result["tpm2_enabled"] = json!(saved.tpm2_enabled);
     result["secure_boot_enabled"] = json!(saved.secure_boot_enabled);
     if let Some(identity) = &saved.hardware_identity {
@@ -432,6 +434,13 @@ impl Store {
                 } else {
                     None
                 };
+                let video = match entry.get("video") {
+                    None => velox_qemu::WindowsVideo::Std,
+                    Some(value) => value
+                        .as_str()
+                        .and_then(velox_qemu::WindowsVideo::parse)
+                        .ok_or("неверная модель видео в хранилище")?,
+                };
                 let tpm2_enabled = entry["tpm2_enabled"].as_bool().unwrap_or(false);
                 let secure_boot_enabled = entry["secure_boot_enabled"].as_bool().unwrap_or(false);
                 let hardware_identity = parse_hardware_identity(&entry["hardware_identity"])?;
@@ -445,6 +454,7 @@ impl Store {
                         vm.id.0.clone(),
                         SavedVm {
                             config: vm,
+                            video,
                             media,
                             tpm2_enabled,
                             secure_boot_enabled,
@@ -507,6 +517,7 @@ impl Store {
                         id.clone(),
                         SavedVm {
                             config: vm,
+                            video: velox_qemu::WindowsVideo::Std,
                             media: None,
                             tpm2_enabled: false,
                             secure_boot_enabled: false,
@@ -570,6 +581,34 @@ impl Store {
                 json!({"ok": true, "hardware_identity": {
                     "uuid": identity.uuid, "serial": identity.serial, "mac": identity.mac
                 }})
+            }
+            Some("video-set") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                let Some(video) = request["video"].as_str().and_then(velox_qemu::WindowsVideo::parse) else {
+                    return json!({"ok": false, "error": "video должен быть std или virtio"});
+                };
+                let Some(saved) = self.machines.get(id) else {
+                    return json!({"ok": false, "error": "ВМ не найдена"});
+                };
+                if saved.config.guest != GuestOs::Windows {
+                    return json!({"ok": false, "error": "поддерживается только Windows"});
+                }
+                if self.supervisor.status(id).as_deref() != Ok("stopped") {
+                    return json!({"ok": false, "error": "сначала штатно выключи ВМ"});
+                }
+                let previous = saved.video;
+                if let Some(saved) = self.machines.get_mut(id) {
+                    saved.video = video;
+                }
+                if let Err(error) = self.persist() {
+                    if let Some(saved) = self.machines.get_mut(id) {
+                        saved.video = previous;
+                    }
+                    return json!({"ok": false, "error": error.to_string()});
+                }
+                json!({"ok": true, "id": id, "video": video.as_str()})
             }
             Some("update") => {
                 let Some(id) = request["id"].as_str() else {
@@ -1153,9 +1192,12 @@ impl Store {
                                     self.supervisor.start_windows(
                                         &saved.config,
                                         media,
-                                        saved.tpm2_enabled,
-                                        saved.secure_boot_enabled,
-                                        saved.hardware_identity.as_ref(),
+                                        WindowsLaunchOptions {
+                                             tpm2_enabled: saved.tpm2_enabled,
+                                             secure_boot_enabled: saved.secure_boot_enabled,
+                                             identity: saved.hardware_identity.as_ref(),
+                                             video: saved.video,
+                                         },
                                         &state,
                                     )
                                 })
@@ -1659,6 +1701,37 @@ mod tests {
             let response = store.handle(&json!({"command": command, "id": "missing"}));
             assert_eq!(response["ok"], false);
         }
+    }
+
+    #[test]
+    fn video_model_defaults_and_persists_with_rollback() {
+        let path = test_path();
+        let mut store = Store::open(path.clone()).unwrap();
+        let created = store.handle(&json!({
+            "command": "create",
+            "machine": {
+                "id": "test", "name": "Windows", "guest": "windows",
+                "vcpus": 4, "memory_mib": 6144
+            }
+        }));
+        assert_eq!(created["ok"], true);
+        assert_eq!(saved_json(&store.machines["test"])["video"], "std");
+        assert_eq!(
+            store.handle(&json!({"command": "video-set", "id": "test", "video": "invalid"}))["ok"],
+            false
+        );
+        assert_eq!(
+            store.handle(&json!({"command": "video-set", "id": "test", "video": "virtio"}))["ok"],
+            true
+        );
+        let mut store = Store::open(path.clone()).unwrap();
+        assert_eq!(saved_json(&store.machines["test"])["video"], "virtio");
+        assert_eq!(
+            store.handle(&json!({"command": "video-set", "id": "test", "video": "std"}))["ok"],
+            true
+        );
+        assert_eq!(saved_json(&Store::open(path.clone()).unwrap().machines["test"])["video"], "std");
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

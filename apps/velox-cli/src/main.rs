@@ -41,6 +41,7 @@ fn print_help() {
     println!("  vm-smoke-status <id>         Проверить состояние KVM-сессии");
     println!("  vm-smoke-stop <id>           Завершить тестовую KVM-сессию");
     println!("  vm-media-set <id> <disk> <iso> <code> <vars>  Сохранить пути Windows");
+    println!("  vm-video-set <id> <std|virtio>  Модель видео выключенной ВМ");
     println!("  vm-start <id>                Запустить Windows через демон (без экрана)");
     println!("  vm-status <id>               Получить состояние QEMU");
     println!("  vm-guest-status <id>         Состояние Velox Guest Agent");
@@ -221,6 +222,20 @@ fn run_vm_media_set(mut args: impl Iterator<Item = String>) -> Result<(), String
         }
     }))?;
     println!("Носители Windows сохранены для {id}");
+    Ok(())
+}
+
+/// Меняет модель дисплея только через проверяемую команду демона.
+fn run_vm_video_set(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let id = args.next().ok_or("укажите ID зарегистрированной ВМ")?;
+    let video = args.next().ok_or("укажите std или virtio")?;
+    if args.next().is_some() || !matches!(video.as_str(), "std" | "virtio") {
+        return Err("используйте vm-video-set <id> <std|virtio>".into());
+    }
+    let reply = daemon_request(serde_json::json!({
+        "command": "video-set", "id": id, "video": video,
+    }))?;
+    println!("{} — video {}", id, reply["video"].as_str().unwrap_or("unknown"));
     Ok(())
 }
 
@@ -569,6 +584,7 @@ fn main() -> ExitCode {
         Some("vm-smoke-status") => run_vm_smoke("smoke-status", args),
         Some("vm-smoke-stop") => run_vm_smoke("smoke-stop", args),
         Some("vm-media-set") => run_vm_media_set(args),
+        Some("vm-video-set") => run_vm_video_set(args),
         Some("vm-start") => run_vm_action("vm-start", args),
         Some("vm-status") => run_vm_action("vm-status", args),
         Some("vm-guest-status") => run_guest_status(args),

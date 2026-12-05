@@ -51,6 +51,35 @@ impl fmt::Display for WindowsPlanError {
 
 impl std::error::Error for WindowsPlanError {}
 
+/// Модель одного основного виртуального дисплея; VGA остаётся безопасным default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WindowsVideo {
+    /// QEMU Standard VGA.
+    #[default]
+    Std,
+    /// Экспериментальный VirtIO VGA (2D, без virgl).
+    Virtio,
+}
+
+impl WindowsVideo {
+    /// Разбирает строго ограниченное значение конфигурации.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "std" => Some(Self::Std),
+            "virtio" => Some(Self::Virtio),
+            _ => None,
+        }
+    }
+
+    /// Возвращает допустимый аргумент QEMU -vga.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Std => "std",
+            Self::Virtio => "virtio",
+        }
+    }
+}
+
 /// Создаёт аргументы QEMU для первого загрузочного профиля Windows.
 ///
 /// Для совместимости без дополнительных драйверов диск подключается через
@@ -64,6 +93,18 @@ pub fn build_windows_command(
     config: &VmConfig,
     media: &WindowsMedia,
     accelerator: Accelerator,
+) -> Result<QemuCommand, WindowsPlanError> {
+    build_windows_command_with_video(config, media, accelerator, WindowsVideo::Std)
+}
+
+/// Создаёт тот же профиль Windows с явно выбранной моделью дисплея.
+///
+/// Не изменяет диск, UEFI, TPM, USB или сетевые параметры.
+pub fn build_windows_command_with_video(
+    config: &VmConfig,
+    media: &WindowsMedia,
+    accelerator: Accelerator,
+    video: WindowsVideo,
 ) -> Result<QemuCommand, WindowsPlanError> {
     validate(config).map_err(|_| WindowsPlanError::InvalidVm)?;
     let disk = checked_file(&media.disk, "disk")?;
@@ -101,7 +142,7 @@ pub fn build_windows_command(
         "-boot".into(),
         "order=cd,menu=on".into(),
         "-vga".into(),
-        "std".into(),
+        video.as_str().into(),
         "-device".into(),
         "qemu-xhci".into(),
         "-device".into(),
@@ -227,6 +268,32 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn virtio_video_is_opt_in_and_only_changes_vga_argument() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let media = WindowsMedia {
+            disk: fixture.clone(),
+            installer_iso: PathBuf::new(),
+            ovmf_code: fixture.clone(),
+            ovmf_vars: fixture,
+        };
+        let default = build_windows_command(&sample(), &media, Accelerator::Kvm).unwrap();
+        let virtio = build_windows_command_with_video(
+            &sample(),
+            &media,
+            Accelerator::Kvm,
+            WindowsVideo::Virtio,
+        )
+        .unwrap();
+        let mut expected = default.args;
+        let index = expected.iter().position(|arg| arg == "-vga").unwrap() + 1;
+        assert_eq!(expected[index], "std");
+        expected[index] = "virtio".into();
+        assert_eq!(virtio.args, expected);
+        assert_eq!(WindowsVideo::parse("virtio"), Some(WindowsVideo::Virtio));
+        assert_eq!(WindowsVideo::parse("other"), None);
     }
 
     #[test]
