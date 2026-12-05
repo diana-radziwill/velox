@@ -124,7 +124,10 @@ fn optical_drive(path: &Path) -> Result<String, WindowsPlanError> {
     if path.as_os_str().is_empty() {
         Ok(base.into())
     } else {
-        Ok(format!("{base},file={}", checked_file(path, "installer_iso")?))
+        Ok(format!(
+            "{base},file={}",
+            checked_file(path, "installer_iso")?
+        ))
     }
 }
 

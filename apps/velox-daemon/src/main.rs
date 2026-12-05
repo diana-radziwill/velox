@@ -1699,7 +1699,8 @@ mod tests {
         assert_eq!(alternate.ovmf_vars, original.ovmf_vars);
         assert_eq!(alternate.installer_iso, tools);
         assert_eq!(
-            store.handle(&json!({"command": "media-iso-set", "id": "test", "iso": "relative.iso"}))["ok"],
+            store.handle(&json!({"command": "media-iso-set", "id": "test", "iso": "relative.iso"}))
+                ["ok"],
             false
         );
         assert_eq!(
@@ -1709,7 +1710,14 @@ mod tests {
         let reopened = Store::open(path.clone()).unwrap();
         let vm = &reopened.machines["test"];
         assert!(vm.secure_boot_enabled && vm.tpm2_enabled);
-        assert!(vm.media.as_ref().unwrap().installer_iso.as_os_str().is_empty());
+        assert!(
+            vm.media
+                .as_ref()
+                .unwrap()
+                .installer_iso
+                .as_os_str()
+                .is_empty()
+        );
         assert!(
             vm.alternate_firmware_media
                 .as_ref()
