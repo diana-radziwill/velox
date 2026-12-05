@@ -643,7 +643,9 @@ fn keysym(name: &str) -> Option<u32> {
 impl Render for NativeViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Потеря фокуса окна не должна оставлять Shift/Alt нажатым в Windows.
-        if !window.is_window_active() && (self.guest_hovered || !self.pressed_keys.is_empty()) {
+        if (!window.is_window_active() || !window.is_window_hovered())
+            && (self.guest_hovered || !self.pressed_keys.is_empty() || self.buttons != 0)
+        {
             self.release_guest_input();
         }
         // Arc::drop недостаточно: в GPUI 0.2.2 GPU-атлас удерживает
@@ -682,10 +684,6 @@ impl Render for NativeViewer {
                 if viewer.guest_hovered && window.is_window_active() {
                     viewer.focus.focus(window);
                 }
-                cx.notify();
-            }))
-            .on_mouse_exit(cx.listener(|viewer, _, _, cx| {
-                viewer.release_guest_input();
                 cx.notify();
             }))
             // На корне: изображение GPUI перекрывало hitbox слушателя
