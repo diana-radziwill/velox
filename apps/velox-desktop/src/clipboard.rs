@@ -27,16 +27,27 @@ impl Bridge {
         let worker_stop = Arc::clone(&stop);
         let worker_status = Arc::clone(&status);
         let id = vm_id.clone();
-        let owner = format!("{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::Relaxed));
+        let owner = format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        );
         thread::spawn(move || {
             run(&id, &owner, &worker_stop, &worker_status);
             let _ = crate::ipc::clipboard(&id, &owner, false, None);
         });
-        Self { vm_id, stop, status }
+        Self {
+            vm_id,
+            stop,
+            status,
+        }
     }
 
     pub fn status(&self) -> String {
-        self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
@@ -90,12 +101,22 @@ fn write(text: &str) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| "wl-copy/timeout unavailable")?;
-    let result = child.stdin.take().ok_or("wl-copy stdin").and_then(|mut input| {
-        input.write_all(text.as_bytes()).map_err(|_| "wl-copy write failed")
-    });
+    let result = child
+        .stdin
+        .take()
+        .ok_or("wl-copy stdin")
+        .and_then(|mut input| {
+            input
+                .write_all(text.as_bytes())
+                .map_err(|_| "wl-copy write failed")
+        });
     let status = child.wait().map_err(|_| "wl-copy wait failed")?;
     result?;
-    if status.success() { Ok(()) } else { Err("wl-copy failed".into()) }
+    if status.success() {
+        Ok(())
+    } else {
+        Err("wl-copy failed".into())
+    }
 }
 
 fn run(id: &str, owner: &str, stop: &AtomicBool, status: &Mutex<String>) {
@@ -103,13 +124,19 @@ fn run(id: &str, owner: &str, stop: &AtomicBool, status: &Mutex<String>) {
     while !stop.load(Ordering::Acquire) {
         let result = (|| {
             let current = read()?;
-            if stop.load(Ordering::Acquire) { return Ok(()); }
+            if stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
             let changed = baseline.as_ref().is_some_and(|old| old != &current);
             let outgoing = if changed { current.clone() } else { None };
             let remote = crate::ipc::clipboard(id, owner, true, outgoing.clone())?;
             baseline = Some(current);
-            if stop.load(Ordering::Acquire) { return Ok(()); }
-            if outgoing.is_none() && let Some(text) = remote {
+            if stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            if outgoing.is_none()
+                && let Some(text) = remote
+            {
                 // Не затираем локальное копирование, произошедшее во время IPC.
                 if read()? == baseline.clone().flatten() {
                     write(&text)?;
@@ -128,7 +155,9 @@ fn run(id: &str, owner: &str, stop: &AtomicBool, status: &Mutex<String>) {
         };
         *status.lock().unwrap_or_else(|e| e.into_inner()) = message;
         for _ in 0..5 {
-            if stop.load(Ordering::Acquire) { break; }
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
             thread::sleep(Duration::from_millis(100));
         }
     }

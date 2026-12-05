@@ -1028,7 +1028,10 @@ impl Store {
                 let Some(id) = request["id"].as_str() else {
                     return json!({"ok": false, "error": "не указан ID"});
                 };
-                let Some(owner) = request["owner"].as_str().filter(|s| !s.is_empty() && s.len() <= 64) else {
+                let Some(owner) = request["owner"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 64)
+                else {
                     return json!({"ok": false, "error": "invalid clipboard owner"});
                 };
                 let Some(enabled) = request["enabled"].as_bool() else {
@@ -1036,7 +1039,10 @@ impl Store {
                 };
                 let text = if request["text"].is_null() {
                     None
-                } else if let Some(text) = request["text"].as_str().filter(|s| velox_protocol::clipboard::valid(s)) {
+                } else if let Some(text) = request["text"]
+                    .as_str()
+                    .filter(|s| velox_protocol::clipboard::valid(s))
+                {
                     Some(text.to_owned())
                 } else {
                     return json!({"ok": false, "error": "invalid clipboard text"});

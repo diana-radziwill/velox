@@ -136,7 +136,10 @@ impl Desktop {
     fn toggle_clipboard(&mut self, cx: &mut Context<Self>) {
         if self.clipboard.is_some() {
             self.clipboard = None;
-        } else if let Some(vm) = self.machines.iter().find(|vm| Some(&vm.id) == self.selected.as_ref())
+        } else if let Some(vm) = self
+            .machines
+            .iter()
+            .find(|vm| Some(&vm.id) == self.selected.as_ref())
             && vm.state == "running"
             && vm.session_status.starts_with("connected")
             && vm.guest_status.contains("+clip1")

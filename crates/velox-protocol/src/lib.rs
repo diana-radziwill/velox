@@ -96,7 +96,14 @@ pub fn write_frame(writer: &mut impl Write, frame: &Frame) -> io::Result<()> {
                 }
                 Some(_) => return Err(invalid()),
             }
-            (if matches!(&frame.message, Message::ClipboardSync(_)) { 7 } else { 8 }, &clip_body)
+            (
+                if matches!(&frame.message, Message::ClipboardSync(_)) {
+                    7
+                } else {
+                    8
+                },
+                &clip_body,
+            )
         }
         Message::ClipboardOff => (9, &[]),
     };
@@ -226,16 +233,25 @@ mod tests {
             Message::ClipboardState(None),
             Message::ClipboardOff,
         ] {
-            let frame = Frame { request_id: 8, message };
+            let frame = Frame {
+                request_id: 8,
+                message,
+            };
             let mut data = Vec::new();
             write_frame(&mut data, &frame).unwrap();
             assert_eq!(read_frame(&mut data.as_slice()).unwrap(), frame);
         }
         for text in ["a".repeat(MAX_CLIPBOARD + 1), "a\0b".into()] {
-            assert!(write_frame(&mut Vec::new(), &Frame {
-                request_id: 8,
-                message: Message::ClipboardSync(Some(text)),
-            }).is_err());
+            assert!(
+                write_frame(
+                    &mut Vec::new(),
+                    &Frame {
+                        request_id: 8,
+                        message: Message::ClipboardSync(Some(text)),
+                    }
+                )
+                .is_err()
+            );
         }
     }
 

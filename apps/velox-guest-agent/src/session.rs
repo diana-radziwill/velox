@@ -1,7 +1,9 @@
 //! Обработка только согласованных управляющих сообщений VGP.
 
 use std::io::{self, Read, Write};
-use velox_protocol::{CLIPBOARD_EXTENSION, Frame, Message, SESSION_EXTENSION, SessionStatus, read_frame, write_frame};
+use velox_protocol::{
+    CLIPBOARD_EXTENSION, Frame, Message, SESSION_EXTENSION, SessionStatus, read_frame, write_frame,
+};
 
 /// Отвечает на Hello/Ping; новое Hello начинает новую логическую сессию.
 pub fn serve(
@@ -17,12 +19,19 @@ pub fn serve(
             Message::Hello => {
                 connected = true;
                 Message::HelloAck {
-                    agent_version: format!("{}{}{}", env!("CARGO_PKG_VERSION"), CLIPBOARD_EXTENSION, SESSION_EXTENSION),
+                    agent_version: format!(
+                        "{}{}{}",
+                        env!("CARGO_PKG_VERSION"),
+                        CLIPBOARD_EXTENSION,
+                        SESSION_EXTENSION
+                    ),
                 }
             }
             Message::Ping if connected => Message::Pong,
             Message::SessionStatus if connected => Message::SessionStatusAck(session_status()),
-            Message::ClipboardSync(text) if connected => Message::ClipboardState(clipboard(Some(text))),
+            Message::ClipboardSync(text) if connected => {
+                Message::ClipboardState(clipboard(Some(text)))
+            }
             Message::ClipboardOff if connected => {
                 clipboard(None);
                 Message::ClipboardOff
@@ -107,7 +116,12 @@ mod tests {
             Frame {
                 request_id: 1,
                 message: Message::HelloAck {
-                    agent_version: format!("{}{}{}", env!("CARGO_PKG_VERSION"), CLIPBOARD_EXTENSION, SESSION_EXTENSION),
+                    agent_version: format!(
+                        "{}{}{}",
+                        env!("CARGO_PKG_VERSION"),
+                        CLIPBOARD_EXTENSION,
+                        SESSION_EXTENSION
+                    ),
                 },
             }
         );

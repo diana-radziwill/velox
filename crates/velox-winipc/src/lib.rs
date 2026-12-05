@@ -8,4 +8,4 @@ mod pipe;
 mod clipboard;
 
 pub use clipboard::Clipboard;
-pub use pipe::{Monitor, heartbeat, clipboard_heartbeat};
+pub use pipe::{Monitor, clipboard_heartbeat, heartbeat};

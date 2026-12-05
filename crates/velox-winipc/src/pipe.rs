@@ -14,7 +14,9 @@ use velox_protocol::{Frame, Message, read_frame, write_frame};
 use windows_sys::Win32::{
     Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree},
     Security::{
-        Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SE_KERNEL_OBJECT},
+        Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SE_KERNEL_OBJECT,
+        },
         IsWellKnownSid, OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES, WinLocalSystemSid,
     },
     Storage::FileSystem::{
@@ -47,8 +49,16 @@ fn verify_owner(pipe: &File) -> io::Result<()> {
     let mut descriptor = null_mut();
     // SAFETY: out-pointers действительны; SD освобождается LocalFree.
     let result = unsafe {
-        GetSecurityInfo(pipe.as_raw_handle(), SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION,
-            &mut owner, null_mut(), null_mut(), null_mut(), &mut descriptor)
+        GetSecurityInfo(
+            pipe.as_raw_handle(),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut descriptor,
+        )
     };
     if result != 0 {
         return Err(io::Error::from_raw_os_error(result as i32));
@@ -56,7 +66,14 @@ fn verify_owner(pipe: &File) -> io::Result<()> {
     // SAFETY: owner указывает внутрь живого security descriptor.
     let trusted = !owner.is_null() && unsafe { IsWellKnownSid(owner, WinLocalSystemSid) } != 0;
     unsafe { LocalFree(descriptor) };
-    if trusted { Ok(()) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, "pipe owner is not SYSTEM")) }
+    if trusted {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "pipe owner is not SYSTEM",
+        ))
+    }
 }
 
 /// Открывает только локальный pipe и проверяет его владельца.
@@ -87,7 +104,6 @@ fn open_client() -> io::Result<File> {
     Ok(pipe)
 }
 
-
 /// Совместимый heartbeat без обмена содержимым.
 pub fn heartbeat() -> io::Result<()> {
     let mut pipe = open_client()?;
@@ -110,9 +126,20 @@ pub fn clipboard_heartbeat(
             handle(None);
             Message::ClipboardOff
         }
-        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid clipboard request")),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid clipboard request",
+            ));
+        }
     };
-    write_frame(&mut pipe, &Frame { request_id: request.request_id, message })?;
+    write_frame(
+        &mut pipe,
+        &Frame {
+            request_id: request.request_id,
+            message,
+        },
+    )?;
     thread::sleep(Duration::from_millis(200));
     Ok(())
 }
@@ -124,23 +151,40 @@ struct PipeReader {
 }
 impl PipeReader {
     fn new(raw: RawHandle) -> Self {
-        Self { raw, deadline: Instant::now() + Duration::from_secs(2) }
+        Self {
+            raw,
+            deadline: Instant::now() + Duration::from_secs(2),
+        }
     }
 }
 impl Read for PipeReader {
     fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
-        if data.is_empty() { return Ok(0); }
+        if data.is_empty() {
+            return Ok(0);
+        }
         while Instant::now() < self.deadline {
             let mut available = 0_u32;
             // SAFETY: handle живёт в вызывающей функции; out-pointer валиден.
-            if unsafe { PeekNamedPipe(self.raw, null_mut(), 0, null_mut(), &mut available, null_mut()) } == 0 {
+            if unsafe {
+                PeekNamedPipe(
+                    self.raw,
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    &mut available,
+                    null_mut(),
+                )
+            } == 0
+            {
                 return Err(io::Error::last_os_error());
             }
             if available != 0 {
                 let mut count = 0;
                 let wanted = data.len().min(available as usize) as u32;
                 // SAFETY: единственный читатель, буфер не меньше wanted.
-                if unsafe { ReadFile(self.raw, data.as_mut_ptr(), wanted, &mut count, null_mut()) } == 0 {
+                if unsafe { ReadFile(self.raw, data.as_mut_ptr(), wanted, &mut count, null_mut()) }
+                    == 0
+                {
                     return Err(io::Error::last_os_error());
                 }
                 return Ok(count as usize);
@@ -232,7 +276,8 @@ impl State {
     }
 
     fn clip_active(&self, id: u32) -> bool {
-        self.clip_lease.is_some_and(|(session, at)| session == id && at.elapsed() < LEASE)
+        self.clip_lease
+            .is_some_and(|(session, at)| session == id && at.elapsed() < LEASE)
     }
 
     fn next_clipboard(&mut self, id: u32) -> Message {
@@ -279,7 +324,7 @@ impl Server {
         let raw = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
-                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
                 PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 1,
                 16384,
@@ -341,7 +386,9 @@ impl Server {
         }
         let mut reader = PipeReader::new(raw);
         let mut byte = [0];
-        if reader.read_exact(&mut byte).is_err() || !matches!(byte[0], HEARTBEAT | CLIPBOARD_HEARTBEAT) {
+        if reader.read_exact(&mut byte).is_err()
+            || !matches!(byte[0], HEARTBEAT | CLIPBOARD_HEARTBEAT)
+        {
             report("Invalid or interrupted heartbeat");
             return;
         }
@@ -352,19 +399,34 @@ impl Server {
             s.last = Some((session, Instant::now()));
         });
         if byte[0] == CLIPBOARD_HEARTBEAT {
-            let message = state.lock().unwrap_or_else(|e| e.into_inner()).next_clipboard(session);
+            let message = state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .next_clipboard(session);
             let enabled = matches!(&message, Message::ClipboardSync(_));
-            let result = write_frame(&mut &self.0, &Frame { request_id: 1, message })
-                .and_then(|_| read_frame(&mut PipeReader::new(raw)));
+            let result = write_frame(
+                &mut &self.0,
+                &Frame {
+                    request_id: 1,
+                    message,
+                },
+            )
+            .and_then(|_| read_frame(&mut PipeReader::new(raw)));
             match result {
-                Ok(Frame { request_id: 1, message: Message::ClipboardState(text) }) if enabled => {
+                Ok(Frame {
+                    request_id: 1,
+                    message: Message::ClipboardState(text),
+                }) if enabled => {
                     update(state, |s| {
                         if s.clip_active(session) && text.is_some() {
                             s.to_host = text;
                         }
                     });
                 }
-                Ok(Frame { request_id: 1, message: Message::ClipboardOff }) if !enabled => {}
+                Ok(Frame {
+                    request_id: 1,
+                    message: Message::ClipboardOff,
+                }) if !enabled => {}
                 _ => {
                     report("Heartbeat accepted; clipboard exchange failed");
                     return;

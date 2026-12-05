@@ -57,12 +57,17 @@ impl Clipboard {
             self.reset = false;
             return (Message::ClipboardOff, None);
         }
-        (Message::ClipboardSync(self.pending.take()), self.owner.clone())
+        (
+            Message::ClipboardSync(self.pending.take()),
+            self.owner.clone(),
+        )
     }
 
     /// Игнорирует ответы от отменённого или заменённого сеанса обмена.
     pub fn accept(&mut self, owner: Option<&str>, text: Option<String>) {
-        if self.active() && owner.is_some() && self.owner.as_deref() == owner
+        if self.active()
+            && owner.is_some()
+            && self.owner.as_deref() == owner
             && let Some(text) = text.filter(|text| valid(text))
             && self.pending.is_none()
         {
@@ -80,7 +85,10 @@ mod tests {
         assert_eq!(clip.next(true).0, Message::ClipboardOff);
         clip.renew("a", Some("new".into()));
         assert_eq!(clip.next(true).0, Message::ClipboardOff);
-        assert_eq!(clip.next(true).0, Message::ClipboardSync(Some("new".into())));
+        assert_eq!(
+            clip.next(true).0,
+            Message::ClipboardSync(Some("new".into()))
+        );
         clip.revoke(Some("a"));
         clip.accept(Some("a"), Some("late".into()));
         assert_eq!(clip.renew("b", None), None);

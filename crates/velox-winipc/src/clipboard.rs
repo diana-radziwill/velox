@@ -1,11 +1,16 @@
 //! CF_UNICODETEXT в интерактивной сессии; никакого clipboard в LocalSystem.
 
-use std::{io, ptr::{null, null_mut}};
+use std::{
+    io,
+    ptr::{null, null_mut},
+};
 use velox_protocol::{MAX_CLIPBOARD, clipboard::valid};
 use windows_sys::Win32::{
-    Foundation::{HWND, GlobalFree},
+    Foundation::{GlobalFree, HWND},
     System::{
-        DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData},
+        DataExchange::{
+            CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+        },
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
         Ole::CF_UNICODETEXT,
     },
@@ -21,10 +26,26 @@ impl Clipboard {
         let class: Vec<u16> = "STATIC".encode_utf16().chain([0]).collect();
         // SAFETY: класс Windows, NUL-terminated имя; окно принадлежит этому потоку.
         let hwnd = unsafe {
-            CreateWindowExW(0, class.as_ptr(), null(), 0, 0, 0, 0, 0,
-                null_mut(), null_mut(), null_mut(), null())
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            )
         };
-        if hwnd.is_null() { Err(io::Error::last_os_error()) } else { Ok(Self(hwnd)) }
+        if hwnd.is_null() {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(Self(hwnd))
+        }
     }
 
     /// Читает ограниченный UTF-16 буфер и валидирует UTF-8.
@@ -32,18 +53,26 @@ impl Clipboard {
         let _guard = self.open()?;
         // SAFETY: clipboard открыт; память принадлежит системе, не освобождаем.
         let data = unsafe { GetClipboardData(CF_UNICODETEXT as u32) };
-        if data.is_null() { return Ok(None); }
+        if data.is_null() {
+            return Ok(None);
+        }
         // SAFETY: HANDLE для CF_UNICODETEXT является HGLOBAL.
         let size = unsafe { GlobalSize(data) };
-        if size == 0 { return Ok(None); }
+        if size == 0 {
+            return Ok(None);
+        }
         let max_units = MAX_CLIPBOARD + 1;
         let count = (size / 2).min(max_units);
         // SAFETY: память блокируется до копирования и имеет минимум count u16.
         let pointer = unsafe { GlobalLock(data) };
-        if pointer.is_null() { return Err(io::Error::last_os_error()); }
+        if pointer.is_null() {
+            return Err(io::Error::last_os_error());
+        }
         let result = {
             let units = unsafe { std::slice::from_raw_parts(pointer.cast::<u16>(), count) };
-            units.iter().position(|&n| n == 0)
+            units
+                .iter()
+                .position(|&n| n == 0)
                 .and_then(|end| String::from_utf16(&units[..end]).ok())
                 .filter(|text| valid(text))
         };
@@ -54,12 +83,19 @@ impl Clipboard {
 
     /// Устанавливает текст; после успеха HGLOBAL принадлежит Windows.
     pub fn write(&self, text: &str) -> io::Result<()> {
-        if !valid(text) { return Err(io::Error::new(io::ErrorKind::InvalidInput, "clipboard limit")); }
+        if !valid(text) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "clipboard limit",
+            ));
+        }
         let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
         let _guard = self.open()?;
         // SAFETY: размер ограничен, выделение movable HGLOBAL для Clipboard API.
         let data = unsafe { GlobalAlloc(GMEM_MOVEABLE, units.len() * 2) };
-        if data.is_null() { return Err(io::Error::last_os_error()); }
+        if data.is_null() {
+            return Err(io::Error::last_os_error());
+        }
         let pointer = unsafe { GlobalLock(data) };
         if pointer.is_null() {
             let error = io::Error::last_os_error();
@@ -72,7 +108,9 @@ impl Clipboard {
             GlobalUnlock(data);
         }
         // SAFETY: clipboard открыт с ненулевым HWND, передаём выделенный HGLOBAL.
-        if unsafe { EmptyClipboard() } == 0 || unsafe { SetClipboardData(CF_UNICODETEXT as u32, data) }.is_null() {
+        if unsafe { EmptyClipboard() } == 0
+            || unsafe { SetClipboardData(CF_UNICODETEXT as u32, data) }.is_null()
+        {
             let error = io::Error::last_os_error();
             unsafe { GlobalFree(data) };
             return Err(error);
@@ -82,7 +120,11 @@ impl Clipboard {
 
     fn open(&self) -> io::Result<OpenGuard> {
         // SAFETY: HWND живёт до Drop self; операции выполняются одним потоком.
-        if unsafe { OpenClipboard(self.0) } == 0 { Err(io::Error::last_os_error()) } else { Ok(OpenGuard) }
+        if unsafe { OpenClipboard(self.0) } == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(OpenGuard)
+        }
     }
 }
 

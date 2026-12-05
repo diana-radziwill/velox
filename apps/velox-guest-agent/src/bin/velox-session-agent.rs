@@ -17,7 +17,9 @@ fn main() {
                 tracker.reset();
                 return None;
             };
-            let Some(clipboard) = clipboard.as_ref() else { return None; };
+            let Some(clipboard) = clipboard.as_ref() else {
+                return None;
+            };
             if let Some(text) = incoming {
                 if clipboard.write(&text).is_ok() {
                     tracker.applied(text);
