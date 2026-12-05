@@ -1212,7 +1212,10 @@ mod tests {
         assert_eq!((viewport.left, viewport.top), (250.0, 138.0));
         assert_eq!((viewport.width, viewport.height), (800.0, 518.0));
         assert_eq!(viewport.guest_position(650.0, 137.0, 800, 518), None);
-        assert_eq!(viewport.guest_position(650.0, 138.0, 800, 518), Some((400, 0)));
+        assert_eq!(
+            viewport.guest_position(650.0, 138.0, 800, 518),
+            Some((400, 0))
+        );
         assert_eq!(
             viewport.guest_position(650.0, 655.0, 800, 518),
             Some((400, 517))
