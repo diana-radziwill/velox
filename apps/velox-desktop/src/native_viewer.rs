@@ -739,7 +739,8 @@ impl Render for NativeViewer {
         let image = self.image.clone();
         let title = self.title.clone();
         let status = format!(
-            "колесо {}/{} · {}",
+            "XT:{} · колесо {}/{} · {}",
+            if self.transport.extended_keyboard_enabled() { "да" } else { "нет" },
             self.wheel_events, self.wheel_ticks, self.status
         );
         let guest_hovered = self.guest_hovered;
