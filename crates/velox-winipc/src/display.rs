@@ -21,6 +21,21 @@ fn dimensions(mode: &DEVMODEW) -> Option<(u16, u16)> {
     valid_size(w, h).then_some((w, h))
 }
 
+/// Повторно считывает фактический размер основного дисплея.
+fn dimensions_current() -> Option<(u16, u16)> {
+    mode(ENUM_CURRENT_SETTINGS).as_ref().and_then(dimensions)
+}
+
+/// Формирует положительный ответ только после проверки размера Windows.
+fn applied(serial: u32, size: (u16, u16)) -> DisplayResult {
+    DisplayResult {
+        serial,
+        width: size.0,
+        height: size.1,
+        code: 1,
+    }
+}
+
 /// Сохраняет последние этапы одного запроса в пользовательском профиле.
 fn report(message: &str) {
     if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
@@ -29,7 +44,7 @@ fn report(message: &str) {
     }
 }
 
-/// Выбирает только режим из списка драйвера, проверяет CDS_TEST и фактический размер.
+/// Пробует точный режим VirtIO, затем проверенные стандартные режимы драйвера.
 pub fn apply_display(request: DisplayRequest) -> DisplayResult {
     let mut trace = format!(
         "Request #{}: {}x{}; nearest={}\n",
@@ -48,6 +63,38 @@ pub fn apply_display(request: DisplayRequest) -> DisplayResult {
         "Current: {}x{} @ {} Hz\n",
         current.dmPelsWidth, current.dmPelsHeight, current.dmDisplayFrequency
     ));
+    let target = (request.width, request.height);
+    if dimensions(&current) == Some(target) {
+        trace.push_str("Requested resolution already active\n");
+        report(&trace);
+        return applied(request.serial, target);
+    }
+
+    match crate::virtio_display::set_custom(target) {
+        Ok(()) => {
+            // Драйвер принял режим, но Windows может обновить его не сразу.
+            for attempt in 0..6 {
+                if dimensions_current() == Some(target) {
+                    trace.push_str("VirtIO custom resolution: exact mode confirmed\n");
+                    report(&trace);
+                    return applied(request.serial, target);
+                }
+                if attempt < 5 {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+            }
+            trace.push_str("VirtIO custom resolution: Windows size not confirmed\n");
+        }
+        Err(error) => {
+            trace.push_str(&format!("VirtIO custom resolution: {error}\n"));
+        }
+    }
+    trace.push_str("Fallback: enumerated display modes\n");
+    report(&trace);
+    // Escape может изменить текущую конфигурацию даже при отказе Windows.
+    let Some(current) = mode(ENUM_CURRENT_SETTINGS) else {
+        return DisplayResult::failure(request.serial, 3);
+    };
     let mut candidates = Vec::new();
     let mut sizes = std::collections::BTreeSet::new();
     for index in 0..512 {
@@ -109,12 +156,7 @@ pub fn apply_display(request: DisplayRequest) -> DisplayResult {
         trace.push_str(&format!("Selected: {expected:?}; actual: {actual:?}\n"));
         report(&trace);
         if actual == Some(expected) {
-            return DisplayResult {
-                serial: request.serial,
-                width: expected.0,
-                height: expected.1,
-                code: 1,
-            };
+            return applied(request.serial, expected);
         }
         return DisplayResult::failure(request.serial, 3);
     }

@@ -193,4 +193,4 @@ Guest Agent Connectivity Foundation подтверждён на Windows 11 / Oma
 - [x] Clipboard: пользователь подтвердил передачу кириллицы и текста в обе стороны на Windows 11 / Omarchy.
 - [ ] Display extension +display1, запрос через Session Agent, выбор поддерживаемого Windows режима, Windows ACK и проверка размера RFB; реализовано, требуется практическая проверка.
 - [ ] Viewer Fit, Dynamic, Pixel Perfect, Fixed presets, fullscreen; реализовано, требуется проверка геометрии, DPI и захвата ввода.
-- [ ] Произвольные разрешения через собственный/подходящий WDDM драйвер, Windows DPI и несколько мониторов — отдельные задачи.
+- [ ] Произвольные разрешения VirtIO GPU: 1200×700 подтверждено через viogpures, нативный D3DKMT/CCD путь реализован; проверить обычный Session Agent, точный размер RFB и fallback. Windows DPI и несколько мониторов — отдельные задачи.
