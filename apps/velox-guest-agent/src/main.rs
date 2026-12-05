@@ -1,9 +1,9 @@
 //! Windows Guest Agent: диагностический режим и системная служба.
 
-#[cfg(any(windows, test))]
-mod session;
 #[cfg(windows)]
 mod service;
+#[cfg(any(windows, test))]
+mod session;
 #[cfg(windows)]
 mod transport;
 
