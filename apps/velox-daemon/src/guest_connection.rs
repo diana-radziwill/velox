@@ -279,7 +279,10 @@ fn run_session(
         let layout = if supports_layout && matches!(session, Some(SessionStatus::Connected(_))) {
             let Message::LayoutState(value) = exchange(stream, stop, id, Message::LayoutQuery)?
             else {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "VGP layout reply"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "VGP layout reply",
+                ));
             };
             id = id.checked_add(1).unwrap_or(2);
             value
