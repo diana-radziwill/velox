@@ -108,7 +108,8 @@ impl Adapter {
 fn active_config() -> Result<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>), String> {
     let (mut paths, mut modes) = (0, 0);
     // SAFETY: оба выходных указателя действительны.
-    let status = unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) };
+    let status =
+        unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) };
     if status != 0 {
         return Err(format!("GetDisplayConfigBufferSizes: {status}"));
     }
