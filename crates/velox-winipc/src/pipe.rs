@@ -2,13 +2,10 @@
 
 use std::{
     ffi::c_void,
-    fs::{self, OpenOptions},
+    fs::{self, File},
     io::{self, Write},
-    os::windows::{
-        fs::OpenOptionsExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    },
-    ptr::null_mut,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr::{null, null_mut},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -18,7 +15,10 @@ use windows_sys::Win32::{
     Security::{
         Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES,
     },
-    Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND, ReadFile},
+    Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_INBOUND, ReadFile,
+        SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    },
     System::{
         Pipes::{
             ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientSessionId,
@@ -33,18 +33,36 @@ const HEARTBEAT: u8 = 1;
 const TICK: Duration = Duration::from_millis(100);
 const LEASE: Duration = Duration::from_secs(8);
 
-// SYSTEM владеет сервером; INTERACTIVE получает только FILE_WRITE_DATA и
-// SYNCHRONIZE, но не FILE_CREATE_PIPE_INSTANCE. Сетевые клиенты запрещены.
-const SDDL: &str = "D:P(A;;GA;;;SY)(A;;0x00100002;;;IU)";
+// SYSTEM владеет сервером. Клиенту доступны запись данных, атрибуты,
+// READ_CONTROL и SYNCHRONIZE, но не FILE_CREATE_PIPE_INSTANCE (0x4).
+// Medium integrity разрешает обычному интерактивному процессу запись.
+const CLIENT_ACCESS: u32 = 0x0012_019a;
+const SDDL: &str = "D:P(A;;GA;;;SY)(A;;0x0012019a;;;IU)S:(ML;;NW;;;ME)";
 
 /// Отправляет единственный байт; клиент не передаёт серверу токен impersonation.
 pub fn heartbeat() -> io::Result<()> {
-    let mut pipe = OpenOptions::new()
-        .write(true)
-        .access_mode(0x0010_0002)
-        .security_qos_flags(0x0001_0000)
-        .open(NAME)
-        .map_err(|error| io::Error::other(format!("Open pipe: {error}")))?;
+    let name: Vec<u16> = NAME.encode_utf16().chain([0]).collect();
+    // SAFETY: NUL-terminated name, no inherited handle or template. Explicit
+    // access and sharing avoid implicit file flags from std::fs::OpenOptions.
+    let raw = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            CLIENT_ACCESS,
+            0,
+            null(),
+            OPEN_EXISTING,
+            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+            null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::other(format!(
+            "Open pipe (access 0x{CLIENT_ACCESS:08x}): {}",
+            io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: successful CreateFileW returns a uniquely owned handle.
+    let mut pipe = unsafe { File::from_raw_handle(raw) };
     pipe.write_all(&[HEARTBEAT])
         .map_err(|error| io::Error::other(format!("Write heartbeat: {error}")))?;
     // Сервер опрашивает pipe с ограниченным интервалом.
@@ -70,7 +88,7 @@ impl Monitor {
             loop {
                 match Server::new() {
                     Ok(server) => {
-                        report("Pipe created; listening for session agent");
+                        report("Pipe created; interactive ACL + medium integrity; listening");
                         update(&worker, |s| s.available = true);
                         server.run(&worker);
                         thread::sleep(Duration::from_secs(2));
