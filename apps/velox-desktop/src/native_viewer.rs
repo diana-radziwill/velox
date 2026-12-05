@@ -263,7 +263,8 @@ impl NativeViewer {
         sync_modifiers(&mut self.sent_modifiers, Modifiers::none(), &mut releases);
         for event in releases {
             if let Input::Key { keysym, down } = event {
-                self.transport.send_key(keysym, xt_scancode("", keysym), down);
+                self.transport
+                    .send_key(keysym, xt_scancode("", keysym), down);
             }
         }
         if self.buttons != 0 {
@@ -324,14 +325,17 @@ impl NativeViewer {
         for event in events {
             if let Input::Key { keysym, down } = event {
                 if modifier_key(&stroke.key) || is_modifier_keysym(keysym) {
-                    self.transport.send_key(keysym, xt_scancode("", keysym), down);
+                    self.transport
+                        .send_key(keysym, xt_scancode("", keysym), down);
                 } else {
                     let (symbol, code) = if down {
                         let code = xt_scancode(&physical_name, keysym);
-                        self.pressed_keys.insert(physical_name.clone(), (keysym, code));
+                        self.pressed_keys
+                            .insert(physical_name.clone(), (keysym, code));
                         (keysym, code)
                     } else {
-                        self.pressed_keys.remove(&physical_name)
+                        self.pressed_keys
+                            .remove(&physical_name)
                             .unwrap_or((keysym, xt_scancode(&physical_name, keysym)))
                     };
                     self.transport.send_key(symbol, code, down);
@@ -345,10 +349,12 @@ impl NativeViewer {
     fn send_shortcut(&mut self, keys: &[u32]) {
         self.release_guest_input();
         for &keysym in keys {
-            self.transport.send_key(keysym, xt_scancode("", keysym), true);
+            self.transport
+                .send_key(keysym, xt_scancode("", keysym), true);
         }
         for &keysym in keys.iter().rev() {
-            self.transport.send_key(keysym, xt_scancode("", keysym), false);
+            self.transport
+                .send_key(keysym, xt_scancode("", keysym), false);
         }
     }
 
@@ -379,11 +385,26 @@ impl NativeViewer {
 /// Физическое имя не должно меняться из-за удерживаемого Shift.
 fn physical_key_name(name: &str) -> String {
     let name = match name {
-        "!" => "1", "@" => "2", "#" => "3", "$" => "4",
-        "%" => "5", "^" => "6", "&" => "7", "*" => "8",
-        "(" => "9", ")" => "0", "_" => "-", "+" => "=",
-        "{" => "[", "}" => "]", "|" => "backslash", ":" => ";",
-        "\"" => "apostrophe", "<" => ",", ">" => ".", "?" => "/",
+        "!" => "1",
+        "@" => "2",
+        "#" => "3",
+        "$" => "4",
+        "%" => "5",
+        "^" => "6",
+        "&" => "7",
+        "*" => "8",
+        "(" => "9",
+        ")" => "0",
+        "_" => "-",
+        "+" => "=",
+        "{" => "[",
+        "}" => "]",
+        "|" => "backslash",
+        ":" => ";",
+        "\"" => "apostrophe",
+        "<" => ",",
+        ">" => ".",
+        "?" => "/",
         "~" => "grave",
         _ => name,
     };
@@ -399,41 +420,101 @@ fn is_modifier_keysym(keysym: u32) -> bool {
 /// 0x80 | код обозначает E0-префикс в RFB extension.
 fn xt_scancode(key: &str, keysym: u32) -> Option<u32> {
     let code = match keysym {
-        0xffe1 => 0x2a, 0xffe2 => 0x36,
-        0xffe3 => 0x1d, 0xffe4 => 0x9d,
-        0xffe9 => 0x38, 0xffea => 0xb8,
-        0xffeb => 0xdb, 0xffec => 0xdc,
+        0xffe1 => 0x2a,
+        0xffe2 => 0x36,
+        0xffe3 => 0x1d,
+        0xffe4 => 0x9d,
+        0xffe9 => 0x38,
+        0xffea => 0xb8,
+        0xffeb => 0xdb,
+        0xffec => 0xdc,
         0x20 => 0x39,
-        0xff09 => 0x0f, 0xff0d => 0x1c, 0xff1b => 0x01,
-        0xff08 => 0x0e, 0xffff => 0xd3,
-        0xff51 => 0xcb, 0xff52 => 0xc8, 0xff53 => 0xcd, 0xff54 => 0xd0,
-        0xff50 => 0xc7, 0xff57 => 0xcf, 0xff55 => 0xc9, 0xff56 => 0xd1,
-        0xff63 => 0xd2, 0xffe5 => 0x3a,
+        0xff09 => 0x0f,
+        0xff0d => 0x1c,
+        0xff1b => 0x01,
+        0xff08 => 0x0e,
+        0xffff => 0xd3,
+        0xff51 => 0xcb,
+        0xff52 => 0xc8,
+        0xff53 => 0xcd,
+        0xff54 => 0xd0,
+        0xff50 => 0xc7,
+        0xff57 => 0xcf,
+        0xff55 => 0xc9,
+        0xff56 => 0xd1,
+        0xff63 => 0xd2,
+        0xffe5 => 0x3a,
         _ => 0,
     };
-    if code != 0 { return Some(code); }
+    if code != 0 {
+        return Some(code);
+    }
     let key = physical_key_name(key);
     Some(match key.as_str() {
         "escape" | "esc" => 0x01,
-        "1" => 0x02, "2" => 0x03, "3" => 0x04, "4" => 0x05,
-        "5" => 0x06, "6" => 0x07, "7" => 0x08, "8" => 0x09,
-        "9" => 0x0a, "0" => 0x0b, "-" => 0x0c, "=" => 0x0d,
-        "backspace" => 0x0e, "tab" => 0x0f,
-        "q" => 0x10, "w" => 0x11, "e" => 0x12, "r" => 0x13,
-        "t" => 0x14, "y" => 0x15, "u" => 0x16, "i" => 0x17,
-        "o" => 0x18, "p" => 0x19, "[" => 0x1a, "]" => 0x1b,
+        "1" => 0x02,
+        "2" => 0x03,
+        "3" => 0x04,
+        "4" => 0x05,
+        "5" => 0x06,
+        "6" => 0x07,
+        "7" => 0x08,
+        "8" => 0x09,
+        "9" => 0x0a,
+        "0" => 0x0b,
+        "-" => 0x0c,
+        "=" => 0x0d,
+        "backspace" => 0x0e,
+        "tab" => 0x0f,
+        "q" => 0x10,
+        "w" => 0x11,
+        "e" => 0x12,
+        "r" => 0x13,
+        "t" => 0x14,
+        "y" => 0x15,
+        "u" => 0x16,
+        "i" => 0x17,
+        "o" => 0x18,
+        "p" => 0x19,
+        "[" => 0x1a,
+        "]" => 0x1b,
         "enter" | "return" => 0x1c,
-        "a" => 0x1e, "s" => 0x1f, "d" => 0x20, "f" => 0x21,
-        "g" => 0x22, "h" => 0x23, "j" => 0x24, "k" => 0x25,
-        "l" => 0x26, ";" => 0x27, "'" | "apostrophe" => 0x28,
-        "grave" => 0x29, "backslash" => 0x2b,
-        "z" => 0x2c, "x" => 0x2d, "c" => 0x2e,
-        "v" => 0x2f, "b" => 0x30, "n" => 0x31, "m" => 0x32,
-        "," => 0x33, "." => 0x34, "/" => 0x35,
+        "a" => 0x1e,
+        "s" => 0x1f,
+        "d" => 0x20,
+        "f" => 0x21,
+        "g" => 0x22,
+        "h" => 0x23,
+        "j" => 0x24,
+        "k" => 0x25,
+        "l" => 0x26,
+        ";" => 0x27,
+        "'" | "apostrophe" => 0x28,
+        "grave" => 0x29,
+        "backslash" => 0x2b,
+        "z" => 0x2c,
+        "x" => 0x2d,
+        "c" => 0x2e,
+        "v" => 0x2f,
+        "b" => 0x30,
+        "n" => 0x31,
+        "m" => 0x32,
+        "," => 0x33,
+        "." => 0x34,
+        "/" => 0x35,
         "space" | " " => 0x39,
-        "f1" => 0x3b, "f2" => 0x3c, "f3" => 0x3d, "f4" => 0x3e,
-        "f5" => 0x3f, "f6" => 0x40, "f7" => 0x41, "f8" => 0x42,
-        "f9" => 0x43, "f10" => 0x44, "f11" => 0x57, "f12" => 0x58,
+        "f1" => 0x3b,
+        "f2" => 0x3c,
+        "f3" => 0x3d,
+        "f4" => 0x3e,
+        "f5" => 0x3f,
+        "f6" => 0x40,
+        "f7" => 0x41,
+        "f8" => 0x42,
+        "f9" => 0x43,
+        "f10" => 0x44,
+        "f11" => 0x57,
+        "f12" => 0x58,
         "shift" | "shiftleft" | "shift-left" | "leftshift" => 0x2a,
         "shiftright" | "shift-right" | "rightshift" => 0x36,
         "control" | "ctrl" | "controlleft" | "control-left" | "leftcontrol" => 0x1d,
@@ -442,9 +523,16 @@ fn xt_scancode(key: &str, keysym: u32) -> Option<u32> {
         "altgr" | "altright" | "alt-right" | "rightalt" => 0xb8,
         "super" | "meta" | "win" | "superleft" | "super-left" | "metaleft" => 0xdb,
         "superright" | "super-right" | "metaright" => 0xdc,
-        "up" => 0xc8, "down" => 0xd0, "left" => 0xcb, "right" => 0xcd,
-        "home" => 0xc7, "end" => 0xcf, "pageup" => 0xc9, "pagedown" => 0xd1,
-        "delete" => 0xd3, "insert" => 0xd2,
+        "up" => 0xc8,
+        "down" => 0xd0,
+        "left" => 0xcb,
+        "right" => 0xcd,
+        "home" => 0xc7,
+        "end" => 0xcf,
+        "pageup" => 0xc9,
+        "pagedown" => 0xd1,
+        "delete" => 0xd3,
+        "insert" => 0xd2,
         _ => return None,
     })
 }
@@ -741,8 +829,14 @@ impl Render for NativeViewer {
         let title = self.title.clone();
         let status = format!(
             "XT:{} · колесо {}/{} · {}",
-            if self.transport.extended_keyboard_enabled() { "да" } else { "нет" },
-            self.wheel_events, self.wheel_ticks, self.status
+            if self.transport.extended_keyboard_enabled() {
+                "да"
+            } else {
+                "нет"
+            },
+            self.wheel_events,
+            self.wheel_ticks,
+            self.status
         );
         let guest_hovered = self.guest_hovered;
         div()
@@ -900,7 +994,7 @@ impl Render for NativeViewer {
                             .child("Alt+Shift")
                             .on_click(cx.listener(|viewer, _, _, _| {
                                 viewer.send_shortcut(&[0xffe9, 0xffe1]);
-                            }))
+                            })),
                     )
                     .child(
                         div()
@@ -912,7 +1006,7 @@ impl Render for NativeViewer {
                             .child("Win+Space")
                             .on_click(cx.listener(|viewer, _, _, _| {
                                 viewer.send_shortcut(&[0xffeb, 0x20]);
-                            }))
+                            })),
                     )
                     .child(
                         div()
@@ -1101,10 +1195,18 @@ mod tests {
     #[test]
     fn xt_scancodes_remain_stable_for_shifted_numbers_and_punctuation() {
         for (shifted, base, scan) in [
-            ("!", "1", 0x02), ("@", "2", 0x03), ("#", "3", 0x04),
-            ("$", "4", 0x05), ("%", "5", 0x06), ("^", "6", 0x07),
-            ("&", "7", 0x08), ("*", "8", 0x09), ("(", "9", 0x0a),
-            (")", "0", 0x0b), ("?", "/", 0x35), (":", ";", 0x27)
+            ("!", "1", 0x02),
+            ("@", "2", 0x03),
+            ("#", "3", 0x04),
+            ("$", "4", 0x05),
+            ("%", "5", 0x06),
+            ("^", "6", 0x07),
+            ("&", "7", 0x08),
+            ("*", "8", 0x09),
+            ("(", "9", 0x0a),
+            (")", "0", 0x0b),
+            ("?", "/", 0x35),
+            (":", ";", 0x27),
         ] {
             assert_eq!(physical_key_name(shifted), base);
             assert_eq!(xt_scancode(shifted, 0), Some(scan));
