@@ -30,6 +30,7 @@ enum Status {
         rtt_ms: u64,
         session: Option<SessionStatus>,
         layout: Option<LayoutSnapshot>,
+        layout_delivery: Option<(u64, bool)>,
     },
 }
 
@@ -180,6 +181,7 @@ impl GuestConnection {
                 rtt_ms,
                 session,
                 layout,
+                layout_delivery,
             } => json!({
                 "status": "connected",
                 "protocol": VERSION,
@@ -194,6 +196,10 @@ impl GuestConnection {
                 "layout": layout.as_ref().map(|value| json!({
                     "active_hkl": format!("{:016X}", value.active),
                     "loaded_hkl": value.loaded.iter().map(|id| format!("{id:016X}")).collect::<Vec<_>>(),
+                })),
+                "layout_delivery": layout_delivery.map(|(target, accepted)| json!({
+                    "target_hkl": format!("{target:016X}"),
+                    "service_accepted": accepted,
                 })),
                 "session_id": match session {
                     Some(SessionStatus::Connected(id)) => Some(*id),
@@ -288,6 +294,8 @@ fn run_session(
     let supports_layout = agent_version.contains(LAYOUT_EXTENSION);
     let supports_layout_set = agent_version.contains(LAYOUT_SET_EXTENSION);
     let mut previous_session = None;
+    let mut layout_session = None;
+    let mut layout_delivery = None;
     let mut id = 2_u32;
     while !stop.load(Ordering::Acquire) {
         let started = Instant::now();
@@ -323,6 +331,10 @@ fn run_session(
         } else {
             None
         };
+        if layout_session != session {
+            layout_session = session;
+            layout_delivery = None;
+        }
         let pending = layout_pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -335,7 +347,7 @@ fn run_session(
                 .as_ref()
                 .is_some_and(|value| value.loaded.contains(&target) && value.active != target)
         {
-            let Message::LayoutSetAck(_) =
+            let Message::LayoutSetAck(accepted) =
                 exchange(stream, stop, id, Message::LayoutSet(Some(target)))?
             else {
                 return Err(io::Error::new(
@@ -343,6 +355,7 @@ fn run_session(
                     "VGP layout set reply",
                 ));
             };
+            layout_delivery = Some((target, accepted));
             id = id.checked_add(1).unwrap_or(2);
         }
         set_status(
@@ -352,6 +365,7 @@ fn run_session(
                 rtt_ms,
                 session,
                 layout,
+                layout_delivery,
             },
         );
         if supports_clipboard {

@@ -552,15 +552,19 @@ impl Server {
                 },
             )
             .and_then(|_| read_frame(&mut PipeReader::new(raw)));
-            if !matches!(
-                result,
+            match result {
                 Ok(Frame {
                     request_id: 4,
-                    message: Message::LayoutSetAck(_)
-                })
-            ) {
-                report("Layout exchange failed");
-                return;
+                    message: Message::LayoutSetAck(confirmed),
+                }) => {
+                    if let Some(target) = target {
+                        report(&format!("Layout target {target:016X}; confirmed={confirmed}"));
+                    }
+                }
+                _ => {
+                    report("Layout exchange failed");
+                    return;
+                }
             }
         }
         if matches!(

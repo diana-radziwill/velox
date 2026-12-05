@@ -48,6 +48,7 @@ fn print_help() {
     println!("  vm-status <id>               Получить состояние QEMU");
     println!("  vm-guest-status <id>         Состояние Velox Guest Agent");
     println!("  vm-layout-sync <id> <to-guest|to-host> <keyboard>  Явная синхронизация US/RU");
+    println!("  vm-layout-set <id> <us|ru>    Прямой запрос Windows с проверкой HKL");
     println!("  vm-view <id>                 Открыть SPICE Viewer (временный внешний клиент)");
     println!("  vm-pause <id>                Приостановить выполнение Windows");
     println!(
@@ -596,6 +597,7 @@ fn main() -> ExitCode {
         Some("vm-status") => run_vm_action("vm-status", args),
         Some("vm-guest-status") => run_guest_status(args),
         Some("vm-layout-sync") => layout_sync::run(args),
+        Some("vm-layout-set") => layout_sync::direct(args),
         Some("vm-view") => run_vm_view(args),
         Some("vm-pause") => run_vm_action("vm-pause", args),
         Some("vm-resume") => run_vm_action("vm-resume", args),
