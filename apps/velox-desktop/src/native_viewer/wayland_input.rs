@@ -34,11 +34,14 @@ struct State {
     manager: Option<(u32, manager::ZwpKeyboardShortcutsInhibitManagerV1)>,
     inhibitor: Option<inhibitor::ZwpKeyboardShortcutsInhibitorV1>,
     requested: bool,
+    keyboard_enabled: bool,
     focused: bool,
     inhibited: bool,
     failed: bool,
     pressed: PressedKeys,
     pending: Vec<(u32, bool)>,
+    received_keys: u64,
+    sent_keys: u64,
     side_held: [bool; 2],
     side_pending: Vec<(SideButton, bool)>,
 }
@@ -81,11 +84,14 @@ impl WaylandKeyboard {
             manager: None,
             inhibitor: None,
             requested: false,
+            keyboard_enabled: false,
             focused: false,
             inhibited: false,
             failed: false,
             pressed: PressedKeys::default(),
             pending: Vec::new(),
+            received_keys: 0,
+            sent_keys: 0,
             side_held: [false; 2],
             side_pending: Vec::new(),
         };
@@ -99,12 +105,33 @@ impl WaylandKeyboard {
     }
 
     /// Синхронизирует запрос захвата с фокусом и областью изображения.
-    pub(super) fn set_capture(&mut self, requested: bool, transport: &Viewer) {
-        self.state.requested = requested && transport.extended_keyboard_enabled();
+    pub(super) fn set_capture(
+        &mut self,
+        requested: bool,
+        keyboard_enabled: bool,
+        transport: &Viewer,
+    ) {
+        self.state.requested = requested;
+        self.state.keyboard_enabled = keyboard_enabled && transport.extended_keyboard_enabled();
         self.state.refresh(&self.queue.handle());
         self.deliver(transport);
         self.deliver_side_mouse();
         let _ = self.connection.flush();
+    }
+
+    /// Реальный фокус и указатель Wayland, независимо от GPUI FocusHandle.
+    pub(super) fn surface_active(&self) -> bool {
+        self.state.focused && self.state.pointer_inside && !self.state.failed
+    }
+
+    /// Готовность физического канала: не требует уже активного inhibitor.
+    pub(super) fn keyboard_ready(&self) -> bool {
+        self.surface_active() && self.state.keyboard.is_some()
+    }
+
+    /// Только один путь передачи клавиш может быть активен.
+    pub(super) fn keyboard_forwarding(&self) -> bool {
+        self.state.requested && self.state.keyboard_enabled && self.keyboard_ready()
     }
 
     /// Обрабатывает уже прочитанные GPUI события без блокирующего чтения.
@@ -122,6 +149,7 @@ impl WaylandKeyboard {
     /// Передаёт только физические события, без RFB keysym fallback.
     fn deliver(&mut self, transport: &Viewer) {
         for (scancode, down) in self.state.pending.drain(..) {
+            self.state.sent_keys = self.state.sent_keys.saturating_add(1);
             transport.send(Input::ScanKey {
                 keysym: 0,
                 scancode,
@@ -144,6 +172,8 @@ impl WaylandKeyboard {
             CaptureState::Error
         } else if !state.requested || !state.focused || !state.pointer_inside {
             CaptureState::Free
+        } else if !state.keyboard_enabled {
+            CaptureState::Limited
         } else if state.inhibited {
             CaptureState::Captured
         } else if state.keyboard.is_none() || state.inhibitor.is_some() {
@@ -169,7 +199,16 @@ impl WaylandKeyboard {
         } else {
             "свободно"
         };
-        format!("Wayland raw: {capture} · клавиш {}", state.pressed.len())
+        format!(
+            "WL: {capture} · F{} P{} R{} K{} · key {}/{} · held {}",
+            u8::from(state.focused),
+            u8::from(state.pointer_inside),
+            u8::from(state.requested),
+            u8::from(state.keyboard_enabled),
+            state.received_keys,
+            state.sent_keys,
+            state.pressed.len()
+        )
     }
 }
 
@@ -184,6 +223,11 @@ impl State {
         {
             self.pending.extend(self.pressed.release());
             self.release_side_mouse();
+            self.clear_inhibitor();
+            return;
+        }
+        if !self.keyboard_enabled {
+            self.pending.extend(self.pressed.release());
             self.clear_inhibitor();
             return;
         }
@@ -393,6 +437,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 state: WEnum::Value(key_state),
                 ..
             } if state.requested && state.focused && state.pointer_inside && !state.failed => {
+                state.received_keys = state.received_keys.saturating_add(1);
+                if !state.keyboard_enabled {
+                    return;
+                }
                 // Не храним и не обрабатываем клавиши вне захваченного изображения.
                 if state.pending.len() >= MAX_PENDING {
                     state.failed = true;
