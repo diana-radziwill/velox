@@ -3,7 +3,7 @@
 //! Получает кадры от локального RFB transport, без remote-viewer.
 //! Принимает BGRA8 кадры и передаёт их GPUI без PNG encode/decode.
 
-mod display;
+pub(crate) mod display;
 mod keyboard;
 mod side_mouse;
 mod wayland_input;
@@ -11,7 +11,7 @@ mod wayland_input;
 use crate::rfb::{Event, Frame, Input, Viewer};
 use crate::ui::capture::CaptureIndicator;
 use crate::ui::theme::{CYAN, MUTED, TEXT, button};
-use display::{Control, Mode};
+use display::{Control, Mode, preference::{self, Preference}};
 use gpui::{
     App, Bounds, Context, CursorStyle, Entity, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
@@ -138,7 +138,7 @@ impl Viewport {
 }
 
 /// Открывает самостоятельное GPUI окно: QEMU продолжает жить в демоне.
-pub fn open(cx: &mut App, session: Viewer, title: &str) -> Result<(), String> {
+pub fn open(cx: &mut App, session: Viewer, title: &str, preference: Preference) -> Result<(), String> {
     let bounds = Bounds::centered(None, size(px(1050.), px(750.)), cx);
     let name = title.to_owned();
     cx.open_window(
@@ -147,7 +147,7 @@ pub fn open(cx: &mut App, session: Viewer, title: &str) -> Result<(), String> {
             app_id: Some("velox-viewer".into()),
             ..Default::default()
         },
-        move |_, cx| cx.new(|cx| NativeViewer::new(name, session, cx)),
+        move |_, cx| cx.new(|cx| NativeViewer::new(name, session, preference, cx)),
     )
     .map(|_| ())
     .map_err(|error| error.to_string())
@@ -189,6 +189,7 @@ pub struct NativeViewer {
     pending_resolution: Option<(u16, u16)>,
     last_requested_resolution: Option<(u16, u16)>,
     display: Control,
+    fixed_menu: bool,
     image_scale: f32,
     status: String,
     metrics_started: Instant,
@@ -201,7 +202,7 @@ pub struct NativeViewer {
 
 impl NativeViewer {
     /// Создаёт представление и настраивает опрос готовых кадров (без блокировки UI).
-    pub(crate) fn new(title: String, transport: Viewer, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(title: String, transport: Viewer, preference: Preference, cx: &mut Context<Self>) -> Self {
         cx.spawn(async move |this, cx| {
             loop {
                 Timer::after(Duration::from_millis(16)).await;
@@ -249,7 +250,7 @@ impl NativeViewer {
                         // Debounce: не отправляем запросы на каждом пикселе drag-resize.
                         if !viewer.display.busy
                             && let Some(target) = viewer.pending_resolution
-                            && viewer.resize_changed_at.elapsed() >= Duration::from_millis(700)
+                            && viewer.resize_changed_at.elapsed() >= Duration::from_millis(350)
                             && viewer.width > 0 && viewer.height > 0
                         {
                             viewer.pending_resolution = None;
@@ -315,7 +316,8 @@ impl NativeViewer {
             resize_changed_at: Instant::now(),
             pending_resolution: None,
             last_requested_resolution: None,
-            display: Control::default(),
+            display: preference.control(),
+            fixed_menu: false,
             image_scale: 1.0,
             status: "Подключение к видеоканалу…".into(),
             metrics_started: Instant::now(),
@@ -331,9 +333,29 @@ impl NativeViewer {
     fn select_display(&mut self, mode: Mode, cx: &mut Context<Self>) {
         self.release_guest_input();
         self.display.select(mode);
+        self.display_changed(cx);
+    }
+
+    /// Сохраняет последний режим и сбрасывает предыдущую цель resize.
+    fn display_changed(&mut self, cx: &mut Context<Self>) {
+        self.fixed_menu = false;
         self.pending_resolution = None;
         self.last_requested_resolution = None;
+        let id = self.title.clone();
+        preference::remember(&id, Preference::from_control(&self.display));
+        cx.spawn(async move |_, cx| {
+            if let Err(error) = cx.background_spawn(async move { preference::persist(&id) }).await {
+                eprintln!("Velox Viewer: ошибка сохранения режима: {error}");
+            }
+        }).detach();
         cx.notify();
+    }
+
+    /// Выбирает нужное разрешение напрямую.
+    fn select_fixed(&mut self, preset: usize, cx: &mut Context<Self>) {
+        self.release_guest_input();
+        self.display.select_fixed(preset);
+        self.display_changed(cx);
     }
 
     /// Отправляет единственное задание, не удерживая UI; ответ старого режима игнорируется.
@@ -1093,6 +1115,7 @@ impl Render for NativeViewer {
         let title = self.title.clone();
         let mode = self.display.mode;
         let (fixed_w, fixed_h) = self.display.fixed_size();
+        let fixed_menu = self.fixed_menu;
         let (key_down, key_up, key_errors) = self.transport.keyboard_writes();
         let status = format!(
             "XT:{} · {} · TX {key_down}/{key_up} err {key_errors} · колесо {}/{} · {}",
@@ -1209,11 +1232,15 @@ impl Render for NativeViewer {
                             ))
                             .child(button(
                                 "display-fixed",
-                                format!("fixed {fixed_w}×{fixed_h}"),
+                                format!("fixed {fixed_w}×{fixed_h} ▾"),
                                 if mode == Mode::Fixed { CYAN } else { MUTED },
                                 true,
                                 cx,
-                                |view, _, _, cx| view.select_display(Mode::Fixed, cx),
+                                |view, _, _, cx| {
+                                    view.release_guest_input();
+                                    view.fixed_menu = !view.fixed_menu;
+                                    cx.notify();
+                                },
                             ))
                             .child(button(
                                 "display-fullscreen",
@@ -1232,14 +1259,34 @@ impl Render for NativeViewer {
                                 },
                             )),
                     )
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .text_size(px(11.))
-                            .text_color(rgb(0x9aa9bd))
-                            .child(status),
-                    ),
+                    .when(fixed_menu, |header| {
+                        header.child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .flex_wrap()
+                                .children(display::PRESETS.iter().enumerate().map(|(index, &(w, h))| {
+                                    button(
+                                        ("fixed-preset", index),
+                                        format!("{w}×{h}"),
+                                        if mode == Mode::Fixed && self.display.preset == index { CYAN } else { TEXT },
+                                        true,
+                                        cx,
+                                        move |view, _, _, cx| view.select_fixed(index, cx),
+                                    )
+                                })),
+                        )
+                    })
+                    .when(!fixed_menu, |header| {
+                        header.child(
+                            div()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .text_size(px(11.))
+                                .text_color(rgb(0x9aa9bd))
+                                .child(status),
+                        )
+                    }),
             )
             .child(
                 div()

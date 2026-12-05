@@ -194,3 +194,8 @@ Guest Agent Connectivity Foundation подтверждён на Windows 11 / Oma
 - [ ] Display extension +display1, запрос через Session Agent, выбор поддерживаемого Windows режима, Windows ACK и проверка размера RFB; реализовано, требуется практическая проверка.
 - [ ] Viewer Fit, Dynamic, Pixel Perfect, Fixed presets, fullscreen; реализовано, требуется проверка геометрии, DPI и захвата ввода.
 - [ ] Произвольные разрешения VirtIO GPU: 1200×700 подтверждено через viogpures, нативный D3DKMT/CCD путь реализован; проверить обычный Session Agent, точный размер RFB и fallback. Windows DPI и несколько мониторов — отдельные задачи.
+
+### Настройки графики Desktop
+- [x] Произвольные разрешения 1094×654 и 1474×650 подтверждены пользователем на Windows 11 в Dynamic.
+- [ ] Выбор GPU в Settings, сохранение режима/preset, прямой выбор Fixed, debounce 350 мс — реализованы, проверить на Omarchy.
+- [ ] Ускорение гостевого DirectX и оптимизация видеотранспорта — отдельные этапы, не включены в VirtIO 2D.

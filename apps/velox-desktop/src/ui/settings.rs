@@ -161,6 +161,39 @@ impl Desktop {
                     ),
             )
             .child(
+                section("Graphics")
+                    .child(detail(
+                        "GPU",
+                        vm.video.map_or("unknown / update daemon", ipc::VideoModel::label),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(button(
+                                "gpu-std",
+                                "Standard VGA",
+                                if vm.video == Some(ipc::VideoModel::Standard) { CYAN } else { TEXT },
+                                enabled && vm.video == Some(ipc::VideoModel::Virtio),
+                                cx,
+                                |this, _, _, cx| this.set_video(ipc::VideoModel::Standard, cx),
+                            ))
+                            .child(button(
+                                "gpu-virtio",
+                                "VirtIO GPU",
+                                if vm.video == Some(ipc::VideoModel::Virtio) { CYAN } else { TEXT },
+                                enabled && vm.video == Some(ipc::VideoModel::Standard),
+                                cx,
+                                |this, _, _, cx| this.set_video(ipc::VideoModel::Virtio, cx),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child("VirtIO: install signed viogpudo before switching. 2D only."),
+                    ),
+            )
+            .child(
                 section("CPU / RAM")
                     .child(detail("vCPU", vm.vcpus.to_string()))
                     .child(detail("RAM", format!("{} MiB", vm.memory_mib)))

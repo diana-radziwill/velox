@@ -3,8 +3,10 @@
 use gpui::{AppContext, AsyncApp, Timer};
 use std::time::Duration;
 
+pub(crate) mod preference;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Mode {
+pub(crate) enum Mode {
     #[default]
     Fit,
     Dynamic,
@@ -34,14 +36,19 @@ pub(super) struct Control {
 
 impl Control {
     pub fn select(&mut self, mode: Mode) {
-        if self.mode == Mode::Fixed && mode == Mode::Fixed {
-            self.preset = (self.preset + 1) % PRESETS.len();
-        }
         self.mode = mode;
         self.epoch = self.epoch.wrapping_add(1);
         self.outcome = None;
         self.requested = None;
         self.before = None;
+    }
+
+    /// Выбирает конкретный preset, не перебирая промежуточные режимы.
+    pub fn select_fixed(&mut self, preset: usize) {
+        if preset < PRESETS.len() {
+            self.preset = preset;
+            self.select(Mode::Fixed);
+        }
     }
 
     pub fn fixed_size(&self) -> (u16, u16) {
@@ -71,6 +78,9 @@ impl Control {
                     size.0, size.1
                 )
             }
+            Some(Ok(size)) if *size == actual && self.requested != Some(*size) => {
+                format!(" · display{target}: nearest {}×{}", size.0, size.1)
+            }
             Some(Ok(size)) if *size == actual => {
                 format!(" · display {}×{}: applied", size.0, size.1)
             }
@@ -93,8 +103,8 @@ pub(super) async fn request(
     let serial = cx
         .background_spawn(async move { crate::ipc::request_display(&vm, target, nearest) })
         .await?;
-    for _ in 0..12 {
-        Timer::after(Duration::from_millis(650)).await;
+    for _ in 0..32 {
+        Timer::after(Duration::from_millis(250)).await;
         let vm = id.clone();
         if let Some(size) = cx
             .background_spawn(async move { crate::ipc::display_status(&vm, serial) })
@@ -130,7 +140,9 @@ mod tests {
         assert_eq!(control.target((800, 600)), None);
         control.select(Mode::Fixed);
         assert_eq!(control.target((800, 600)), Some((1280, 800)));
-        control.select(Mode::Fixed);
+        control.select_fixed(1);
         assert_eq!(control.target((800, 600)), Some((1600, 900)));
+        control.select_fixed(usize::MAX);
+        assert_eq!(control.fixed_size(), (1600, 900));
     }
 }

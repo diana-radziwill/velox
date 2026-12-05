@@ -34,6 +34,51 @@ pub struct HardwareIdentity {
     pub mac: String,
 }
 
+/// Модели видеоустройства, поддержанные текущим демоном.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoModel {
+    Standard,
+    Virtio,
+}
+
+impl VideoModel {
+    /// Не подменяет неизвестную модель стандартной VGA.
+    fn parse(value: &Value) -> Option<Self> {
+        match value.as_str()? {
+            "std" => Some(Self::Standard),
+            "virtio" => Some(Self::Virtio),
+            _ => None,
+        }
+    }
+
+    /// Строгое значение IPC.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "std",
+            Self::Virtio => "virtio",
+        }
+    }
+
+    /// Подпись текущей конфигурации.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard VGA",
+            Self::Virtio => "VirtIO GPU (2D)",
+        }
+    }
+}
+
+/// Смена модели только через демон; он проверяет состояние ВМ.
+pub fn set_video(id: &str, model: VideoModel) -> Result<(), String> {
+    let reply = request_value(&json!({
+        "command": "video-set", "id": id, "video": model.as_str(),
+    }))?;
+    if VideoModel::parse(&reply["video"]) != Some(model) {
+        return Err("Демон не подтвердил модель GPU".into());
+    }
+    Ok(())
+}
+
 /// Облегчённое описание ВМ для списка и команд UI.
 #[derive(Debug, Clone)]
 pub struct Machine {
@@ -49,6 +94,7 @@ pub struct Machine {
     pub media: Option<MediaPaths>,
     pub tpm2_enabled: bool,
     pub secure_boot_enabled: bool,
+    pub video: Option<VideoModel>,
     pub hardware_identity: Option<HardwareIdentity>,
 }
 
@@ -333,6 +379,7 @@ pub fn list() -> Result<Vec<Machine>, String> {
             session_status: "offline".into(),
             tpm2_enabled: record["tpm2_enabled"].as_bool().unwrap_or(false),
             secure_boot_enabled: record["secure_boot_enabled"].as_bool().unwrap_or(false),
+            video: VideoModel::parse(&record["video"]),
             hardware_identity: record.get("hardware_identity").and_then(|value| {
                 Some(HardwareIdentity {
                     uuid: value["uuid"].as_str()?.to_owned(),
@@ -529,5 +576,19 @@ pub fn display_status(id: &str, serial: u32) -> Result<Option<(u16, u16)>, Strin
         }
         Some(status) => Err(status.to_owned()),
         None => Err("invalid display status".into()),
+    }
+}
+
+#[cfg(test)]
+mod video_tests {
+    use super::*;
+
+    #[test]
+    fn only_known_video_models_are_selectable() {
+        for model in [VideoModel::Standard, VideoModel::Virtio] {
+            assert_eq!(VideoModel::parse(&json!(model.as_str())), Some(model));
+        }
+        assert_eq!(VideoModel::parse(&Value::Null), None);
+        assert_eq!(VideoModel::parse(&json!("virgl")), None);
     }
 }

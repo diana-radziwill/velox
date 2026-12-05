@@ -394,14 +394,15 @@ impl Desktop {
                 .background_spawn(async move {
                     let socket = ipc::native_viewer_socket(&id)?;
                     let viewer = rfb::Viewer::connect(Path::new(&socket))?;
-                    Ok::<(String, rfb::Viewer), String>((id, viewer))
+                    let preference = native_viewer::display::preference::load(&id);
+                    Ok::<_, String>((id, viewer, preference))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
                 this.active_operation = None;
                 this.message = match result {
-                    Ok((id, viewer)) => match native_viewer::open(cx, viewer, &id) {
+                    Ok((id, viewer, preference)) => match native_viewer::open(cx, viewer, &id, preference) {
                         Ok(()) => format!("Нативный GPUI Viewer открыт: {id}"),
                         Err(error) => format!("Не удалось открыть окно Viewer: {error}"),
                     },
@@ -446,19 +447,20 @@ impl Desktop {
                 .background_spawn(async move {
                     let socket = ipc::native_viewer_socket(&id)?;
                     let viewer = rfb::Viewer::connect(Path::new(&socket))?;
-                    Ok::<_, String>((id, viewer))
+                    let preference = native_viewer::display::preference::load(&id);
+                    Ok::<_, String>((id, viewer, preference))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
                 this.active_operation = None;
                 match result {
-                    Ok((id, viewer))
+                    Ok((id, viewer, preference))
                         if this.selected.as_deref() == Some(id.as_str())
                             && this.page == Page::Viewer =>
                     {
                         let entity =
-                            cx.new(|cx| native_viewer::NativeViewer::new(id.clone(), viewer, cx));
+                            cx.new(|cx| native_viewer::NativeViewer::new(id.clone(), viewer, preference, cx));
                         this.embedded = Some((id, entity));
                         this.message = "Viewer подключён".into();
                     }
@@ -578,6 +580,46 @@ impl Desktop {
                         this.refresh(cx);
                     }
                     Err(error) => this.message = format!("Ошибка сохранения: {error}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Меняет модель GPU независимо от других настроек.
+    fn set_video(&mut self, model: ipc::VideoModel, cx: &mut Context<Self>) {
+        if self.action_busy || self.refreshing {
+            return;
+        }
+        let Some(vm) = self.machines.iter().find(|vm| {
+            Some(&vm.id) == self.selected.as_ref()
+                && vm.state == "stopped"
+                && vm.video.is_some()
+                && vm.video != Some(model)
+        }) else {
+            return;
+        };
+        let id = vm.id.clone();
+        let requested_id = id.clone();
+        self.action_busy = true;
+        self.active_operation = Some(format!("Настройка GPU: {id}"));
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { ipc::set_video(&id, model) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                this.active_operation = None;
+                match result {
+                    Ok(()) => {
+                        if let Some(vm) = this.machines.iter_mut().find(|vm| vm.id == requested_id) {
+                            vm.video = Some(model);
+                        }
+                        this.message = format!("GPU: {} при следующем запуске", model.label());
+                        this.refresh(cx);
+                    }
+                    Err(error) => this.message = format!("Ошибка GPU: {error}"),
                 }
                 cx.notify();
             });

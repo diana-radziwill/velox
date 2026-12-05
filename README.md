@@ -312,3 +312,13 @@ Tools в Windows включите `enable clipboard` в Settings / Integration.
 После обновления Guest Tools (+display1) в Viewer доступны fit, dynamic, pixel, fixed и fullscreen. Dynamic сначала запрашивает точный режим у основного VirtIO GPU через D3DKMT/CCD, затем выбирает ближайший перечисленный режим при отказе. Fixed требует точный размер. Произвольный 1200×700 подтверждён внешней утилитой viogpures; нативный путь без повышения прав требует проверки на реальном госте. DPI не изменяется.
 
 Экспериментальный выбор видео выключенной ВМ: `cargo run -p velox-cli -- vm-video-set windows-1 virtio` (VirtIO GPU 2D с совместимым драйвером viogpudo) или `std` для возврата к VGA. По умолчанию std; требуется практическая проверка.
+
+### Настройки графики
+
+В Settings / Graphics отображается модель GPU и можно выбрать Standard VGA
+или VirtIO GPU для выключенной ВМ. До переключения на VirtIO установите
+подписанный viogpudo. VirtIO 2D не ускоряет гостевой DirectX. GPUI отображает
+BGRA-кадры через свой графический backend хоста.
+Viewer запоминает режим и Fixed preset отдельно для каждой ВМ в
+`$XDG_CONFIG_HOME/velox/viewer` (обычно `~/.config/velox/viewer`).
+Fixed открывает список пресетов, Dynamic использует debounce 350 мс.
