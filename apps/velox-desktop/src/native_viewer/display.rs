@@ -1,6 +1,6 @@
 //! Локальный режим показа и фоновый IPC дисплея.
 
-use gpui::{AsyncApp, Timer};
+use gpui::{AppContext, AsyncApp, Timer};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

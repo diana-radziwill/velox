@@ -20,7 +20,7 @@ pub(crate) fn button<T: 'static>(
     color: u32,
     enabled: bool,
     cx: &mut Context<T>,
-    action: impl Fn(&mut T, &ClickEvent, &mut Window, &mut Context<Desktop>) + 'static,
+    action: impl Fn(&mut T, &ClickEvent, &mut Window, &mut Context<T>) + 'static,
 ) -> Stateful<Div> {
     div()
         .id(id)
