@@ -192,7 +192,11 @@ impl Viewer {
     pub fn send_key(&self, keysym: u32, scancode: Option<u32>, down: bool) {
         use std::sync::atomic::Ordering;
         let input = match (self.extended_keyboard.load(Ordering::Acquire), scancode) {
-            (true, Some(scancode)) => Input::ScanKey { keysym, scancode, down },
+            (true, Some(scancode)) => Input::ScanKey {
+                keysym,
+                scancode,
+                down,
+            },
             _ => Input::Key { keysym, down },
         };
         self.send(input);
@@ -211,7 +215,10 @@ impl Viewer {
                     *latest = Some(input);
                 }
             }
-            Input::Button { .. } | Input::Key { .. } | Input::ScanKey { .. } | Input::Resize { .. } => {
+            Input::Button { .. }
+            | Input::Key { .. }
+            | Input::ScanKey { .. }
+            | Input::Resize { .. } => {
                 let _ = self.input.send(input);
             }
         }
@@ -294,11 +301,7 @@ fn handshake(stream: &mut UnixStream) -> io::Result<(u16, u16)> {
     // Raw (0), DesktopSize (-223), ExtendedDesktopSize (-308) и
     // QEMU ExtendedKeyEvent (-258), подтверждаемый сервером отдельным rect.
     stream.write_all(&[
-        2, 0, 0, 4,
-        0, 0, 0, 0,
-        255, 255, 255, 33,
-        255, 255, 254, 204,
-        255, 255, 254, 254,
+        2, 0, 0, 4, 0, 0, 0, 0, 255, 255, 255, 33, 255, 255, 254, 204, 255, 255, 254, 254,
     ])?;
     request_frame(stream, width, height, false)?;
     Ok((width, height))
@@ -536,7 +539,11 @@ fn encode_input(input: Input) -> Vec<u8> {
             packet.extend(keysym.to_be_bytes());
             packet
         }
-        Input::ScanKey { keysym, scancode, down } => {
+        Input::ScanKey {
+            keysym,
+            scancode,
+            down,
+        } => {
             let mut packet = vec![255, 0];
             packet.extend(u16::from(down).to_be_bytes());
             packet.extend(keysym.to_be_bytes());
@@ -616,13 +623,17 @@ mod tests {
     fn qemu_extended_key_event_matches_rfb_specification() {
         assert_eq!(
             encode_input(Input::ScanKey {
-                keysym: 0x32, scancode: 0x03, down: true
+                keysym: 0x32,
+                scancode: 0x03,
+                down: true
             }),
             [255, 0, 0, 1, 0, 0, 0, 0x32, 0, 0, 0, 3]
         );
         assert_eq!(
             encode_input(Input::ScanKey {
-                keysym: 0xff09, scancode: 0x0f, down: false
+                keysym: 0xff09,
+                scancode: 0x0f,
+                down: false
             }),
             [255, 0, 0, 0, 0, 0, 0xff, 9, 0, 0, 0, 0x0f]
         );
