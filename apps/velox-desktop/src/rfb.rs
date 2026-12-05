@@ -565,6 +565,16 @@ mod tests {
     }
 
     #[test]
+    fn wheel_click_is_rfb_pointer_press_then_release() {
+        let press = encode_input(Input::Button { buttons: 8, x: 300, y: 120 });
+        let release = encode_input(Input::Button { buttons: 0, x: 300, y: 120 });
+        assert_eq!(press, [5, 8, 1, 44, 0, 120]);
+        assert_eq!(release, [5, 0, 1, 44, 0, 120]);
+        let horizontal_press = encode_input(Input::Button { buttons: 64, x: 0, y: 0 });
+        assert_eq!(horizontal_press, [5, 64, 0, 0, 0, 0]);
+    }
+
+    #[test]
     fn builds_extended_desktop_resize_request() {
         assert_eq!(
             encode_input(Input::Resize {
