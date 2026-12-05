@@ -198,6 +198,11 @@ impl Viewer {
         self.send(input);
     }
 
+    /// Возвращает подтверждение QEMU ExtendedKeyEvent от сервера.
+    pub fn extended_keyboard_enabled(&self) -> bool {
+        self.extended_keyboard.load(Ordering::Acquire)
+    }
+
     /// Направляет событие ввода в фоновый поток отправки.
     pub fn send(&self, input: Input) {
         match input {
