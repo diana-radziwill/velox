@@ -1,5 +1,6 @@
 //! Фоновый VGP-канал одной Windows-сессии. IPC не ждёт гостевой ОС.
 
+use crate::clipboard::Clipboard;
 use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::os::unix::net::UnixStream;
@@ -11,7 +12,7 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 use velox_protocol::{
-    Frame, Message, SESSION_EXTENSION, SessionStatus, VERSION, read_frame, write_frame,
+    CLIPBOARD_EXTENSION, Frame, Message, SESSION_EXTENSION, SessionStatus, VERSION, read_frame, write_frame,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -32,6 +33,7 @@ enum Status {
 pub struct GuestConnection {
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
+    clipboard: Arc<Mutex<Clipboard>>,
 }
 
 impl GuestConnection {
@@ -39,18 +41,39 @@ impl GuestConnection {
     pub fn start(path: PathBuf) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new(Status::Waiting));
+        let clipboard = Arc::new(Mutex::new(Clipboard::default()));
+        let worker_clipboard = Arc::clone(&clipboard);
         let worker_stop = Arc::clone(&stop);
         let worker_status = Arc::clone(&status);
         thread::spawn(move || {
             while !worker_stop.load(Ordering::Acquire) {
                 if let Ok(mut stream) = UnixStream::connect(&path) {
-                    let _ = run_session(&mut stream, &worker_stop, &worker_status);
+                    let _ = run_session(&mut stream, &worker_stop, &worker_status, &worker_clipboard);
                 }
+                worker_clipboard.lock().unwrap_or_else(|e| e.into_inner()).revoke(None);
                 set_status(&worker_status, Status::Waiting);
                 wait(&worker_stop, INTERVAL);
             }
         });
-        Self { stop, status }
+        Self { stop, status, clipboard }
+    }
+
+    /// Разрешает обмен только при согласованном extension и живой сессии.
+    pub fn renew_clipboard(&self, owner: &str, text: Option<String>) -> Result<Option<String>, String> {
+        let connected = matches!(
+            &*self.status.lock().unwrap_or_else(|e| e.into_inner()),
+            Status::Connected { agent_version, session: Some(SessionStatus::Connected(_)), .. }
+                if agent_version.contains(CLIPBOARD_EXTENSION)
+        );
+        if !connected {
+            return Err("Clipboard extension or Session Agent unavailable".into());
+        }
+        Ok(self.clipboard.lock().unwrap_or_else(|e| e.into_inner()).renew(owner, text))
+    }
+
+    /// Отзывает разрешение без ожидания VGP.
+    pub fn revoke_clipboard(&self, owner: Option<&str>) {
+        self.clipboard.lock().unwrap_or_else(|e| e.into_inner()).revoke(owner);
     }
 
     /// Возвращает только подтверждённое handshake/heartbeat состояние.
@@ -152,11 +175,14 @@ fn run_session(
     stream: &mut UnixStream,
     stop: &AtomicBool,
     status: &Mutex<Status>,
+    clipboard: &Mutex<Clipboard>,
 ) -> io::Result<()> {
     let Message::HelloAck { agent_version } = exchange(stream, stop, 1, Message::Hello)? else {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "VGP HelloAck"));
     };
     let supports_session = agent_version.ends_with(SESSION_EXTENSION);
+    let supports_clipboard = agent_version.contains(CLIPBOARD_EXTENSION);
+    let mut previous_session = None;
     let mut id = 2_u32;
     while !stop.load(Ordering::Acquire) {
         let started = Instant::now();
@@ -187,6 +213,23 @@ fn run_session(
                 session,
             },
         );
+        if supports_clipboard {
+            if previous_session != session {
+                clipboard.lock().unwrap_or_else(|e| e.into_inner()).revoke(None);
+                previous_session = session;
+            }
+            let (request, owner) = clipboard.lock().unwrap_or_else(|e| e.into_inner())
+                .next(matches!(session, Some(SessionStatus::Connected(_))));
+            let enabled = matches!(&request, Message::ClipboardSync(_));
+            match exchange(stream, stop, id, request)? {
+                Message::ClipboardState(text) if enabled => {
+                    clipboard.lock().unwrap_or_else(|e| e.into_inner()).accept(owner.as_deref(), text);
+                }
+                Message::ClipboardOff if !enabled => {}
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "VGP clipboard reply")),
+            }
+            id = id.checked_add(1).unwrap_or(2);
+        }
         wait(stop, INTERVAL);
     }
     Ok(())
@@ -248,7 +291,7 @@ mod tests {
         });
         let status = Mutex::new(Status::Waiting);
         // После первого Pong peer закрывается; следующий heartbeat завершается ошибкой.
-        let result = run_session(&mut host, &AtomicBool::new(false), &status);
+        let result = run_session(&mut host, &AtomicBool::new(false), &status, &Mutex::new(Clipboard::default()));
         worker.join().unwrap();
         assert!(result.is_err());
         assert!(matches!(

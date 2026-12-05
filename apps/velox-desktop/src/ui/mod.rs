@@ -244,6 +244,9 @@ impl Desktop {
                                     .hover(|s| s.bg(rgb(SELECTED)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if this.selected.as_deref() != Some(id.as_str()) {
+                                            if this.selected.as_ref() != Some(&id) {
+                                                this.clipboard = None;
+                                            }
                                             this.selected = Some(id.clone());
                                             this.page(Page::Overview);
                                             this.editing = None;

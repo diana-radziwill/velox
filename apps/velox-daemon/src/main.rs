@@ -5,6 +5,7 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("velox-daemon поддерживает только Linux");
 
+mod clipboard;
 mod guest_connection;
 mod supervisor;
 mod swtpm;
@@ -1020,6 +1021,28 @@ impl Store {
                 };
                 match self.supervisor.side_mouse_button(id, forward, down) {
                     Ok(()) => json!({"ok": true}),
+                    Err(error) => json!({"ok": false, "error": error}),
+                }
+            }
+            Some("vm-clipboard") => {
+                let Some(id) = request["id"].as_str() else {
+                    return json!({"ok": false, "error": "не указан ID"});
+                };
+                let Some(owner) = request["owner"].as_str().filter(|s| !s.is_empty() && s.len() <= 64) else {
+                    return json!({"ok": false, "error": "invalid clipboard owner"});
+                };
+                let Some(enabled) = request["enabled"].as_bool() else {
+                    return json!({"ok": false, "error": "invalid clipboard enable flag"});
+                };
+                let text = if request["text"].is_null() {
+                    None
+                } else if let Some(text) = request["text"].as_str().filter(|s| velox_protocol::clipboard::valid(s)) {
+                    Some(text.to_owned())
+                } else {
+                    return json!({"ok": false, "error": "invalid clipboard text"});
+                };
+                match self.supervisor.clipboard(id, owner, enabled, text) {
+                    Ok(text) => json!({"ok": true, "text": text}),
                     Err(error) => json!({"ok": false, "error": error}),
                 }
             }

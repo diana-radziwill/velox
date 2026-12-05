@@ -112,10 +112,26 @@ impl Desktop {
                 section("Integration")
                     .child(detail("guest agent", vm.guest_status.clone()))
                     .child(detail("session agent", vm.session_status.clone()))
+                    .child(detail(
+                        "clipboard",
+                        self.clipboard.as_ref().filter(|bridge| bridge.vm_id == vm.id)
+                            .map(|bridge| bridge.status()).unwrap_or_else(|| "off".into()),
+                    ))
+                    .child(button(
+                        "clipboard-toggle",
+                        if self.clipboard.is_some() { "disable clipboard" } else { "enable clipboard" },
+                        if self.clipboard.is_some() { AMBER } else { CYAN },
+                        self.clipboard.is_some() || (vm.state == "running"
+                            && vm.session_status.starts_with("connected")
+                            && vm.guest_status.contains("+clip1")),
+                        cx,
+                        |this, _, _, cx| this.toggle_clipboard(cx),
+                    ))
+                    .child(div().text_color(rgb(MUTED)).child("Text only · 8 KiB · current VM · off on exit"))
                     .child(
                         div()
                             .text_color(rgb(MUTED))
-                            .child("Clipboard / Display / Layout: not available yet"),
+                            .child("Display / Layout: not available yet"),
                     ),
             )
             .child(

@@ -3,20 +3,22 @@
 use std::{
     ffi::c_void,
     fs::{self, File},
-    io::{self, Write},
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    io::{self, Read, Write},
+    os::windows::io::{AsRawHandle, FromRawHandle, RawHandle},
     ptr::{null, null_mut},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
+use velox_protocol::{Frame, Message, read_frame, write_frame};
 use windows_sys::Win32::{
     Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree},
     Security::{
-        Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES,
+        Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SE_KERNEL_OBJECT},
+        IsWellKnownSid, OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES, WinLocalSystemSid,
     },
     Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_INBOUND, ReadFile,
+        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
         SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     },
     System::{
@@ -30,17 +32,35 @@ use windows_sys::Win32::{
 
 const NAME: &str = r"\\.\pipe\Velox.SessionHeartbeat.v1";
 const HEARTBEAT: u8 = 1;
-const TICK: Duration = Duration::from_millis(100);
+const CLIPBOARD_HEARTBEAT: u8 = 2;
 const LEASE: Duration = Duration::from_secs(8);
 
 // SYSTEM владеет сервером. Клиенту доступны запись данных, атрибуты,
 // READ_CONTROL и SYNCHRONIZE, но не FILE_CREATE_PIPE_INSTANCE (0x4).
 // Medium integrity разрешает обычному интерактивному процессу запись.
-const CLIENT_ACCESS: u32 = 0x0012_019a;
-const SDDL: &str = "D:P(A;;GA;;;SY)(A;;0x0012019a;;;IU)S:(ML;;NW;;;ME)";
+const CLIENT_ACCESS: u32 = 0x0012_019b;
+const SDDL: &str = "O:SYD:P(A;;GA;;;SY)(A;;0x0012019b;;;IU)S:(ML;;NW;;;ME)";
 
-/// Отправляет единственный байт; клиент не передаёт серверу токен impersonation.
-pub fn heartbeat() -> io::Result<()> {
+/// Проверяет владельца pipe до передачи clipboard: SYSTEM, не обычный пользователь.
+fn verify_owner(pipe: &File) -> io::Result<()> {
+    let mut owner = null_mut();
+    let mut descriptor = null_mut();
+    // SAFETY: out-pointers действительны; SD освобождается LocalFree.
+    let result = unsafe {
+        GetSecurityInfo(pipe.as_raw_handle(), SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION,
+            &mut owner, null_mut(), null_mut(), null_mut(), &mut descriptor)
+    };
+    if result != 0 {
+        return Err(io::Error::from_raw_os_error(result as i32));
+    }
+    // SAFETY: owner указывает внутрь живого security descriptor.
+    let trusted = !owner.is_null() && unsafe { IsWellKnownSid(owner, WinLocalSystemSid) } != 0;
+    unsafe { LocalFree(descriptor) };
+    if trusted { Ok(()) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, "pipe owner is not SYSTEM")) }
+}
+
+/// Открывает только локальный pipe и проверяет его владельца.
+fn open_client() -> io::Result<File> {
     let name: Vec<u16> = NAME.encode_utf16().chain([0]).collect();
     // SAFETY: NUL-terminated name, no inherited handle or template. Explicit
     // access and sharing avoid implicit file flags from std::fs::OpenOptions.
@@ -62,18 +82,82 @@ pub fn heartbeat() -> io::Result<()> {
         )));
     }
     // SAFETY: successful CreateFileW returns a uniquely owned handle.
-    let mut pipe = unsafe { File::from_raw_handle(raw) };
-    pipe.write_all(&[HEARTBEAT])
-        .map_err(|error| io::Error::other(format!("Write heartbeat: {error}")))?;
-    // Сервер опрашивает pipe с ограниченным интервалом.
+    let pipe = unsafe { File::from_raw_handle(raw) };
+    verify_owner(&pipe)?;
+    Ok(pipe)
+}
+
+
+/// Совместимый heartbeat без обмена содержимым.
+pub fn heartbeat() -> io::Result<()> {
+    let mut pipe = open_client()?;
+    pipe.write_all(&[HEARTBEAT])?;
     thread::sleep(Duration::from_millis(500));
     Ok(())
+}
+
+/// Один короткий обмен. Callback получает None при выключенной интеграции;
+/// clipboard читается только после явного запроса от проверенного сервера.
+pub fn clipboard_heartbeat(
+    handle: impl FnOnce(Option<Option<String>>) -> Option<String>,
+) -> io::Result<()> {
+    let mut pipe = open_client()?;
+    pipe.write_all(&[CLIPBOARD_HEARTBEAT])?;
+    let request = read_frame(&mut PipeReader::new(pipe.as_raw_handle()))?;
+    let message = match request.message {
+        Message::ClipboardSync(text) => Message::ClipboardState(handle(Some(text))),
+        Message::ClipboardOff => {
+            handle(None);
+            Message::ClipboardOff
+        }
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid clipboard request")),
+    };
+    write_frame(&mut pipe, &Frame { request_id: request.request_id, message })?;
+    thread::sleep(Duration::from_millis(200));
+    Ok(())
+}
+
+/// Ограничивает общее время чтения локального кадра, включая неполные данные.
+struct PipeReader {
+    raw: RawHandle,
+    deadline: Instant,
+}
+impl PipeReader {
+    fn new(raw: RawHandle) -> Self {
+        Self { raw, deadline: Instant::now() + Duration::from_secs(2) }
+    }
+}
+impl Read for PipeReader {
+    fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+        if data.is_empty() { return Ok(0); }
+        while Instant::now() < self.deadline {
+            let mut available = 0_u32;
+            // SAFETY: handle живёт в вызывающей функции; out-pointer валиден.
+            if unsafe { PeekNamedPipe(self.raw, null_mut(), 0, null_mut(), &mut available, null_mut()) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if available != 0 {
+                let mut count = 0;
+                let wanted = data.len().min(available as usize) as u32;
+                // SAFETY: единственный читатель, буфер не меньше wanted.
+                if unsafe { ReadFile(self.raw, data.as_mut_ptr(), wanted, &mut count, null_mut()) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                return Ok(count as usize);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        Err(io::Error::new(io::ErrorKind::TimedOut, "pipe deadline"))
+    }
 }
 
 #[derive(Default)]
 struct State {
     available: bool,
     last: Option<(u32, Instant)>,
+    clip_lease: Option<(u32, Instant)>,
+    to_guest: Option<String>,
+    to_host: Option<String>,
 }
 
 /// Монитор с ограниченным состоянием; живёт в VGP worker, не в UI.
@@ -104,6 +188,25 @@ impl Monitor {
         Self(state)
     }
 
+    /// Обновляет краткосрочное разрешение хоста; содержимое не сохраняется на диск.
+    pub fn clipboard(&self, request: Option<Option<String>>) -> Option<String> {
+        let session = self.snapshot().flatten();
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (Some(text), Some(id)) = (request, session) else {
+            state.clear_clipboard();
+            return None;
+        };
+        if !state.clip_active(id) {
+            state.clear_clipboard();
+        }
+        state.clip_lease = Some((id, Instant::now()));
+        if text.is_some() {
+            state.to_guest = text;
+            state.to_host = None;
+        }
+        state.to_host.take()
+    }
+
     /// None означает отказ сервера; Some(None) — ожидание интерактивного клиента.
     pub fn snapshot(&self) -> Option<Option<u32>> {
         let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -121,12 +224,33 @@ impl Monitor {
     }
 }
 
+impl State {
+    fn clear_clipboard(&mut self) {
+        self.clip_lease = None;
+        self.to_guest = None;
+        self.to_host = None;
+    }
+
+    fn clip_active(&self, id: u32) -> bool {
+        self.clip_lease.is_some_and(|(session, at)| session == id && at.elapsed() < LEASE)
+    }
+
+    fn next_clipboard(&mut self, id: u32) -> Message {
+        if self.clip_active(id) {
+            Message::ClipboardSync(self.to_guest.take())
+        } else {
+            self.clear_clipboard();
+            Message::ClipboardOff
+        }
+    }
+}
+
 /// Обновляет только короткий снимок без I/O под mutex.
 fn update(state: &Mutex<State>, f: impl FnOnce(&mut State)) {
     f(&mut state.lock().unwrap_or_else(|e| e.into_inner()));
 }
 
-struct Server(OwnedHandle);
+struct Server(File);
 
 impl Server {
     /// Создаёт единственный локальный pipe с явной DACL.
@@ -158,8 +282,8 @@ impl Server {
                 PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
                 PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 1,
-                0,
-                64,
+                16384,
+                16384,
                 0,
                 &attributes,
             )
@@ -171,7 +295,7 @@ impl Server {
             return Err(error);
         }
         // SAFETY: успешный CreateNamedPipeW передал уникальное владение handle.
-        Ok(Self(unsafe { OwnedHandle::from_raw_handle(raw) }))
+        Ok(Self(unsafe { File::from_raw_handle(raw) }))
     }
 
     /// Блокирующий ConnectNamedPipe выполняется только в выделенном потоке.
@@ -215,33 +339,39 @@ impl Server {
             ));
             return;
         }
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while Instant::now() < deadline {
-            let mut available = 0_u32;
-            // SAFETY: Peek не потребляет данные; out-pointer валиден.
-            let ok = unsafe {
-                PeekNamedPipe(raw, null_mut(), 0, null_mut(), &mut available, null_mut())
-            };
-            if ok == 0 {
-                report(&format!("Peek pipe failed: {}", io::Error::last_os_error()));
-                return;
-            }
-            if available > 0 {
-                let mut byte = 0_u8;
-                let mut read = 0_u32;
-                // SAFETY: один читатель, Peek подтвердил доступность байта.
-                let ok = unsafe { ReadFile(raw, &mut byte, 1, &mut read, null_mut()) };
-                if ok != 0 && read == 1 && byte == HEARTBEAT {
-                    update(state, |s| s.last = Some((session, Instant::now())));
-                    report(&format!("Heartbeat accepted; session {session}"));
-                } else {
-                    report("Invalid or interrupted heartbeat");
-                }
-                return;
-            }
-            thread::sleep(TICK);
+        let mut reader = PipeReader::new(raw);
+        let mut byte = [0];
+        if reader.read_exact(&mut byte).is_err() || !matches!(byte[0], HEARTBEAT | CLIPBOARD_HEARTBEAT) {
+            report("Invalid or interrupted heartbeat");
+            return;
         }
-        report("Heartbeat read deadline expired");
+        update(state, |s| {
+            if s.last.is_some_and(|(id, _)| id != session) {
+                s.clear_clipboard();
+            }
+            s.last = Some((session, Instant::now()));
+        });
+        if byte[0] == CLIPBOARD_HEARTBEAT {
+            let message = state.lock().unwrap_or_else(|e| e.into_inner()).next_clipboard(session);
+            let enabled = matches!(&message, Message::ClipboardSync(_));
+            let result = write_frame(&mut &self.0, &Frame { request_id: 1, message })
+                .and_then(|_| read_frame(&mut PipeReader::new(raw)));
+            match result {
+                Ok(Frame { request_id: 1, message: Message::ClipboardState(text) }) if enabled => {
+                    update(state, |s| {
+                        if s.clip_active(session) && text.is_some() {
+                            s.to_host = text;
+                        }
+                    });
+                }
+                Ok(Frame { request_id: 1, message: Message::ClipboardOff }) if !enabled => {}
+                _ => {
+                    report("Heartbeat accepted; clipboard exchange failed");
+                    return;
+                }
+            }
+        }
+        report(&format!("Heartbeat accepted; session {session}"));
     }
 }
 

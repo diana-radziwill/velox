@@ -145,6 +145,23 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Не допускает одновременный обмен с несколькими ВМ.
+    pub fn clipboard(&self, id: &str, owner: &str, enabled: bool, text: Option<String>) -> Result<Option<String>, String> {
+        let guest = self.sessions.get(id).and_then(|session| session.guest.as_ref())
+            .ok_or("Guest Agent offline")?;
+        if enabled {
+            for (other_id, session) in &self.sessions {
+                if other_id != id && let Some(other) = &session.guest {
+                    other.revoke_clipboard(None);
+                }
+            }
+            guest.renew_clipboard(owner, text)
+        } else {
+            guest.revoke_clipboard(Some(owner));
+            Ok(None)
+        }
+    }
+
     /// Возвращает состояние VGP без обращения к QMP или ожидания гостя.
     pub fn guest_status(&self, id: &str) -> serde_json::Value {
         match self

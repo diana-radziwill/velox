@@ -300,3 +300,10 @@ Windows x64 Guest Agent с упаковкой Guest Tools ISO. Успешный 
 ## Лицензия
 
 GPL-3.0-or-later.
+
+### Экспериментальный Clipboard
+
+`sudo pacman -S --needed wl-clipboard` — для Wayland. После обновления Guest
+Tools в Windows включите `enable clipboard` в Settings / Integration.
+Передаётся новый непустой Unicode-текст до 8 KiB, без файлов/изображений.
+Обмен временный и выключен по умолчанию; необходимо проверить на реальной ВМ.

@@ -107,3 +107,10 @@ Overview и Diagnostics показывают Session Agent отдельно от
 Settings содержит read-only группу Integration; настройки Clipboard, Display и
 Layout пока отсутствуют. Статус connected означает недавний heartbeat из
 консольной сессии, а не разблокированный рабочий стол.
+
+### Clipboard MVP
+
+Integration содержит кнопку enable/disable clipboard. Обмен временный, только
+для выбранной работающей ВМ; закрытие Desktop или смена ВМ отзывает его.
+Опрос wl-paste/wl-copy и IPC выполняются вне GPUI-потока. Текст не показывается
+в UI и не логируется. Требуется wl-clipboard; режим по умолчанию выключен.

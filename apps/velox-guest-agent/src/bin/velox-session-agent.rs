@@ -6,15 +6,36 @@ fn main() {
     let status_path = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .map(|dir| dir.join("VeloxSessionAgent-status.txt"));
+    let mut tracker = velox_protocol::clipboard::Tracker::default();
+    let mut clipboard = velox_winipc::Clipboard::new().ok();
     loop {
-        let message = match velox_winipc::heartbeat() {
-            Ok(()) => "Heartbeat written to pipe (not an ACK)".to_owned(),
-            Err(error) => error.to_string(),
+        if clipboard.is_none() {
+            clipboard = velox_winipc::Clipboard::new().ok();
+        }
+        let message = match velox_winipc::clipboard_heartbeat(|request| {
+            let Some(incoming) = request else {
+                tracker.reset();
+                return None;
+            };
+            let Some(clipboard) = clipboard.as_ref() else { return None; };
+            if let Some(text) = incoming {
+                if clipboard.write(&text).is_ok() {
+                    tracker.applied(text);
+                }
+                return None;
+            }
+            clipboard.read().ok().and_then(|text| tracker.observe(text))
+        }) {
+            Ok(()) => "Heartbeat exchange completed".to_owned(),
+            Err(error) => {
+                tracker.reset();
+                error.to_string()
+            }
         };
         if let Some(path) = &status_path {
             let _ = std::fs::write(path, format!("PID: {}\n{message}\n", std::process::id()));
         }
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::thread::sleep(std::time::Duration::from_millis(700));
     }
 }
 

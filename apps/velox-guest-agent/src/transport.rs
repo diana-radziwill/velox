@@ -42,6 +42,7 @@ pub fn run(worker: bool) -> ! {
                             Some(Some(id)) => SessionStatus::Connected(id),
                         }
                     },
+                    |request| monitor.as_ref().and_then(|monitor| monitor.clipboard(request)),
                 ) {
                     report(worker, &format!("VGP connection closed: {error}"));
                 }

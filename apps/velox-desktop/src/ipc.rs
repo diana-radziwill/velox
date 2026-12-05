@@ -486,3 +486,11 @@ mod tests {
         assert_eq!(with_id["id"], "windows11");
     }
 }
+
+/// Один ограниченный обмен с фоновым VGP worker; данные не логируются.
+pub fn clipboard(id: &str, owner: &str, enabled: bool, text: Option<String>) -> Result<Option<String>, String> {
+    let reply = request_value(&json!({
+        "command": "vm-clipboard", "id": id, "owner": owner, "enabled": enabled, "text": text,
+    }))?;
+    Ok(reply["text"].as_str().map(str::to_owned))
+}

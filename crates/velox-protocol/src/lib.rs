@@ -6,10 +6,15 @@ use std::io::{self, Read, Write};
 pub const VERSION: u16 = 1;
 pub const PORT_NAME: &str = "org.velox.guest_agent.0";
 pub const HEADER_SIZE: usize = 20;
-pub const MAX_PAYLOAD: usize = 64;
+pub const MAX_CLIPBOARD: usize = 8192;
+pub const MAX_PAYLOAD: usize = MAX_CLIPBOARD + 1;
+const MAX_VERSION: usize = 64;
 const MAGIC: [u8; 4] = *b"VGP1";
 /// Явный маркер расширения в совместимом HelloAck.
 pub const SESSION_EXTENSION: &str = "+session1";
+pub const CLIPBOARD_EXTENSION: &str = "+clip1";
+
+pub mod clipboard;
 
 /// Состояние локального канала; не означает разблокированный рабочий стол.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +33,9 @@ pub enum Message {
     Pong,
     SessionStatus,
     SessionStatusAck(SessionStatus),
+    ClipboardSync(Option<String>),
+    ClipboardState(Option<String>),
+    ClipboardOff,
 }
 
 /// Запрос и ответ используют одинаковый ненулевой идентификатор.
@@ -45,7 +53,7 @@ fn invalid() -> io::Error {
 /// Разрешает только короткую ASCII-версию агента, без управляющих символов.
 fn valid_version(version: &str) -> bool {
     !version.is_empty()
-        && version.len() <= MAX_PAYLOAD
+        && version.len() <= MAX_VERSION
         && version
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
@@ -57,6 +65,7 @@ fn valid_version(version: &str) -> bool {
 /// Ошибка ввода-вывода или недопустимое сообщение.
 pub fn write_frame(writer: &mut impl Write, frame: &Frame) -> io::Result<()> {
     let mut session_body = [0_u8; 5];
+    let mut clip_body = Vec::new();
     let (kind, body): (u32, &[u8]) = match &frame.message {
         Message::Hello => (1, &[]),
         Message::HelloAck { agent_version } if valid_version(agent_version) => {
@@ -78,6 +87,18 @@ pub fn write_frame(writer: &mut impl Write, frame: &Frame) -> io::Result<()> {
             }
             (6, &session_body)
         }
+        Message::ClipboardSync(text) | Message::ClipboardState(text) => {
+            match text {
+                None => clip_body.push(0),
+                Some(text) if clipboard::valid(text) => {
+                    clip_body.push(1);
+                    clip_body.extend_from_slice(text.as_bytes());
+                }
+                Some(_) => return Err(invalid()),
+            }
+            (if matches!(&frame.message, Message::ClipboardSync(_)) { 7 } else { 8 }, &clip_body)
+        }
+        Message::ClipboardOff => (9, &[]),
     };
     if frame.request_id == 0 {
         return Err(invalid());
@@ -112,7 +133,7 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
         || length > MAX_PAYLOAD
         || !matches!(
             (kind, length),
-            (1 | 3 | 4 | 5, 0) | (2, 1..=MAX_PAYLOAD) | (6, 5)
+            (1 | 3 | 4 | 5 | 9, 0) | (2, 1..=MAX_VERSION) | (6, 5) | (7 | 8, 1..=MAX_PAYLOAD)
         )
     {
         return Err(invalid());
@@ -142,6 +163,25 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
                 _ => return Err(invalid()),
             })
         }
+        7 | 8 => {
+            let text = match body[0] {
+                0 if length == 1 => None,
+                1 => {
+                    let text = std::str::from_utf8(&body[1..length]).map_err(|_| invalid())?;
+                    if !clipboard::valid(text) {
+                        return Err(invalid());
+                    }
+                    Some(text.to_owned())
+                }
+                _ => return Err(invalid()),
+            };
+            if kind == 7 {
+                Message::ClipboardSync(text)
+            } else {
+                Message::ClipboardState(text)
+            }
+        }
+        9 => Message::ClipboardOff,
         _ => return Err(invalid()),
     };
     Ok(Frame {
@@ -176,6 +216,26 @@ mod tests {
                 message: Message::SessionStatusAck(SessionStatus::Connected(id)),
             };
             assert!(write_frame(&mut Vec::new(), &frame).is_err());
+        }
+    }
+
+    #[test]
+    fn clipboard_frames_are_bounded_and_unicode() {
+        for message in [
+            Message::ClipboardSync(Some("Привет 🌍\n世界".into())),
+            Message::ClipboardState(None),
+            Message::ClipboardOff,
+        ] {
+            let frame = Frame { request_id: 8, message };
+            let mut data = Vec::new();
+            write_frame(&mut data, &frame).unwrap();
+            assert_eq!(read_frame(&mut data.as_slice()).unwrap(), frame);
+        }
+        for text in ["a".repeat(MAX_CLIPBOARD + 1), "a\0b".into()] {
+            assert!(write_frame(&mut Vec::new(), &Frame {
+                request_id: 8,
+                message: Message::ClipboardSync(Some(text)),
+            }).is_err());
         }
     }
 

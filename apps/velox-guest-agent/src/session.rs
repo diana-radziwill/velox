@@ -1,13 +1,14 @@
 //! Обработка только согласованных управляющих сообщений VGP.
 
 use std::io::{self, Read, Write};
-use velox_protocol::{Frame, Message, SESSION_EXTENSION, SessionStatus, read_frame, write_frame};
+use velox_protocol::{CLIPBOARD_EXTENSION, Frame, Message, SESSION_EXTENSION, SessionStatus, read_frame, write_frame};
 
 /// Отвечает на Hello/Ping; новое Hello начинает новую логическую сессию.
 pub fn serve(
     port: &mut (impl Read + Write),
     mut on_handshake: impl FnMut(),
     session_status: impl Fn() -> SessionStatus,
+    mut clipboard: impl FnMut(Option<Option<String>>) -> Option<String>,
 ) -> io::Result<()> {
     let mut connected = false;
     loop {
@@ -16,11 +17,16 @@ pub fn serve(
             Message::Hello => {
                 connected = true;
                 Message::HelloAck {
-                    agent_version: format!("{}{}", env!("CARGO_PKG_VERSION"), SESSION_EXTENSION),
+                    agent_version: format!("{}{}{}", env!("CARGO_PKG_VERSION"), CLIPBOARD_EXTENSION, SESSION_EXTENSION),
                 }
             }
             Message::Ping if connected => Message::Pong,
             Message::SessionStatus if connected => Message::SessionStatusAck(session_status()),
+            Message::ClipboardSync(text) if connected => Message::ClipboardState(clipboard(Some(text))),
+            Message::ClipboardOff if connected => {
+                clipboard(None);
+                Message::ClipboardOff
+            }
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -90,7 +96,7 @@ mod tests {
             output: Vec::new(),
         };
         assert_eq!(
-            serve(&mut port, || {}, || SessionStatus::Waiting)
+            serve(&mut port, || {}, || SessionStatus::Waiting, |_| None)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::UnexpectedEof
@@ -101,7 +107,7 @@ mod tests {
             Frame {
                 request_id: 1,
                 message: Message::HelloAck {
-                    agent_version: format!("{}{}", env!("CARGO_PKG_VERSION"), SESSION_EXTENSION),
+                    agent_version: format!("{}{}{}", env!("CARGO_PKG_VERSION"), CLIPBOARD_EXTENSION, SESSION_EXTENSION),
                 },
             }
         );
@@ -138,7 +144,7 @@ mod tests {
             output: Vec::new(),
         };
         assert_eq!(
-            serve(&mut port, || {}, || SessionStatus::Waiting)
+            serve(&mut port, || {}, || SessionStatus::Waiting, |_| None)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData

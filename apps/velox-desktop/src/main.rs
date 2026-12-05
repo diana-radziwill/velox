@@ -6,6 +6,7 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("velox-desktop поддерживает только Linux");
 
+mod clipboard;
 mod file_picker;
 mod ipc;
 mod native_viewer;
@@ -47,6 +48,7 @@ struct Desktop {
     embedded: Option<(String, Entity<native_viewer::NativeViewer>)>,
     auto_viewer: Option<String>,
     selected: Option<String>,
+    clipboard: Option<clipboard::Bridge>,
     message: String,
     /// Результат последней операции показывается отдельно от подключения.
     security_result: Option<String>,
@@ -92,6 +94,7 @@ impl Desktop {
             embedded: None,
             auto_viewer: None,
             selected: None,
+            clipboard: None,
             message: "Подключение к Velox Daemon…".into(),
             security_result: None,
             preflight_report: None,
@@ -129,6 +132,20 @@ impl Desktop {
         desktop
     }
 
+    /// Явное включение обмена для выбранной работающей ВМ; по умолчанию off.
+    fn toggle_clipboard(&mut self, cx: &mut Context<Self>) {
+        if self.clipboard.is_some() {
+            self.clipboard = None;
+        } else if let Some(vm) = self.machines.iter().find(|vm| Some(&vm.id) == self.selected.as_ref())
+            && vm.state == "running"
+            && vm.session_status.starts_with("connected")
+            && vm.guest_status.contains("+clip1")
+        {
+            self.clipboard = Some(clipboard::Bridge::start(vm.id.clone()));
+        }
+        cx.notify();
+    }
+
     /// Отправляет единственный запрос обновления на background executor.
     ///
     /// Если предыдущее обновление или команда ещё выполняются, запрос
@@ -155,6 +172,12 @@ impl Desktop {
                             .is_some_and(|id| machines.iter().any(|vm| &vm.id == id))
                         {
                             this.selected = machines.first().map(|vm| vm.id.clone());
+                        }
+                        if this.clipboard.as_ref().is_some_and(|bridge| {
+                            this.selected.as_deref() != Some(&bridge.vm_id)
+                                || !machines.iter().any(|vm| vm.id == bridge.vm_id && vm.session_status.starts_with("connected") && vm.state == "running")
+                        }) {
+                            this.clipboard = None;
                         }
                         if this.pending_secure_boot.as_ref().is_some_and(|id| {
                             !machines

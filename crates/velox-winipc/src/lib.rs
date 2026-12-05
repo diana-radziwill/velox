@@ -4,4 +4,8 @@
 #[allow(unsafe_code)]
 mod pipe;
 
-pub use pipe::{Monitor, heartbeat};
+#[allow(unsafe_code)]
+mod clipboard;
+
+pub use clipboard::Clipboard;
+pub use pipe::{Monitor, heartbeat, clipboard_heartbeat};
