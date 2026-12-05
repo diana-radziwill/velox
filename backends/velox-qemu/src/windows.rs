@@ -55,6 +55,7 @@ impl std::error::Error for WindowsPlanError {}
 ///
 /// Для совместимости без дополнительных драйверов диск подключается через
 /// AHCI/SATA, а сеть — через e1000. Дисплей использует стандартный VGA.
+/// Клавиатура и абсолютный указатель — виртуальные USB HID на xHCI.
 /// Команда сама по себе не создаёт файлы и не запускает процесс.
 ///
 /// # Ошибки
@@ -105,6 +106,8 @@ pub fn build_windows_command(
         "qemu-xhci".into(),
         "-device".into(),
         "usb-tablet".into(),
+        "-device".into(),
+        "usb-kbd,id=velox-keyboard".into(),
         "-netdev".into(),
         "user,id=net0".into(),
         "-device".into(),
@@ -188,6 +191,42 @@ mod tests {
     fn tcg_uses_cpu_max_for_newer_windows() {
         assert_eq!(cpu_model(Accelerator::Tcg), "max");
         assert_eq!(cpu_model(Accelerator::Kvm), "host");
+    }
+
+    #[test]
+    fn windows_profile_uses_usb_hid_keyboard_and_tablet() {
+        // План проверяет только наличие файлов, не читает их содержимое.
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let media = WindowsMedia {
+            disk: fixture.clone(),
+            installer_iso: PathBuf::new(),
+            ovmf_code: fixture.clone(),
+            ovmf_vars: fixture,
+        };
+        for accelerator in [Accelerator::Kvm, Accelerator::Tcg] {
+            let command = build_windows_command(&sample(), &media, accelerator).unwrap();
+            let devices: Vec<_> = command
+                .args
+                .windows(2)
+                .filter(|pair| pair[0] == "-device")
+                .map(|pair| pair[1].as_os_str())
+                .collect();
+            let controller = devices.iter().position(|device| *device == "qemu-xhci");
+            let keyboard = devices
+                .iter()
+                .position(|device| *device == "usb-kbd,id=velox-keyboard");
+            assert!(controller.is_some());
+            assert!(keyboard.is_some());
+            assert!(controller < keyboard);
+            assert!(devices.contains(&std::ffi::OsStr::new("usb-tablet")));
+            assert_eq!(
+                devices
+                    .iter()
+                    .filter(|device| **device == "usb-kbd,id=velox-keyboard")
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]
