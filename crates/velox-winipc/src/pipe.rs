@@ -2,7 +2,7 @@
 
 use std::{
     ffi::c_void,
-    fs::OpenOptions,
+    fs::{self, OpenOptions},
     io::{self, Write},
     os::windows::{
         fs::OpenOptionsExt,
@@ -15,7 +15,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, INVALID_HANDLE_VALUE, LocalFree,
+        ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree,
     },
     Security::{
         Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES,
@@ -24,7 +24,7 @@ use windows_sys::Win32::{
     System::{
         Pipes::{
             ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientSessionId,
-            PIPE_NOWAIT, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+            PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, PeekNamedPipe,
         },
         RemoteDesktop::WTSGetActiveConsoleSessionId,
     },
@@ -44,11 +44,13 @@ pub fn heartbeat() -> io::Result<()> {
     let mut pipe = OpenOptions::new()
         .write(true)
         .access_mode(0x0010_0002)
-        .security_qos_flags(0)
-        .open(NAME)?;
-    pipe.write_all(&[HEARTBEAT])?;
+        .security_qos_flags(0x0001_0000)
+        .open(NAME)
+        .map_err(|error| io::Error::other(format!("Open pipe: {error}")))?;
+    pipe.write_all(&[HEARTBEAT])
+        .map_err(|error| io::Error::other(format!("Write heartbeat: {error}")))?;
     // Сервер опрашивает pipe с ограниченным интервалом.
-    thread::sleep(Duration::from_millis(350));
+    thread::sleep(Duration::from_millis(500));
     Ok(())
 }
 
@@ -70,11 +72,13 @@ impl Monitor {
             loop {
                 match Server::new() {
                     Ok(server) => {
+                        report("Pipe created; listening for session agent");
                         update(&worker, |s| s.available = true);
                         server.run(&worker);
                         thread::sleep(Duration::from_secs(2));
                     }
-                    Err(_) => {
+                    Err(error) => {
+                        report(&format!("Create pipe failed: {error}"));
                         update(&worker, |s| *s = State::default());
                         thread::sleep(Duration::from_secs(2));
                     }
@@ -136,7 +140,7 @@ impl Server {
             CreateNamedPipeW(
                 name.as_ptr(),
                 PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                PIPE_TYPE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 1,
                 0,
                 64,
@@ -154,35 +158,24 @@ impl Server {
         Ok(Self(unsafe { OwnedHandle::from_raw_handle(raw) }))
     }
 
-    /// Опрос без блокирующего чтения, с лимитом времени на одного клиента.
+    /// Блокирующий ConnectNamedPipe выполняется только в выделенном потоке.
+    /// Успех означает реальное подключение (PIPE_WAIT), а не готовность слушать.
     fn run(&self, state: &Mutex<State>) {
         loop {
             let raw = self.0.as_raw_handle();
-            // SAFETY: handle принадлежит self, pipe работает в PIPE_NOWAIT.
+            // SAFETY: handle принадлежит self, synchronous PIPE_WAIT.
             let connected = unsafe { ConnectNamedPipe(raw, null_mut()) } != 0;
             if !connected {
-                match io::Error::last_os_error().raw_os_error().map(|n| n as u32) {
-                    Some(ERROR_PIPE_LISTENING) => {
-                        thread::sleep(TICK);
-                        continue;
-                    }
-                    Some(ERROR_PIPE_CONNECTED) => {}
-                    Some(ERROR_NO_DATA) => {
-                        // SAFETY: принадлежащий нам server handle.
-                        unsafe { DisconnectNamedPipe(raw) };
-                        thread::sleep(TICK);
-                        continue;
-                    }
-                    _ => {
-                        update(state, |s| *s = State::default());
-                        return;
-                    }
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32) {
+                    report(&format!("Connect pipe failed: {error}"));
+                    update(state, |s| *s = State::default());
+                    return;
                 }
             }
             self.receive(state);
             // SAFETY: закрывает только подключение, не сам handle.
             unsafe { DisconnectNamedPipe(raw) };
-            thread::sleep(TICK);
         }
     }
 
@@ -191,32 +184,51 @@ impl Server {
         let raw = self.0.as_raw_handle();
         let mut session = 0;
         // SAFETY: session — валидный out-pointer, handle живой.
-        if unsafe { GetNamedPipeClientSessionId(raw, &mut session) } == 0
-            || session == 0
-            || session == u32::MAX
-        {
+        if unsafe { GetNamedPipeClientSessionId(raw, &mut session) } == 0 {
+            report(&format!("Get client session failed: {}", io::Error::last_os_error()));
             return;
         }
         // SAFETY: функция без указателей.
-        if session != unsafe { WTSGetActiveConsoleSessionId() } {
+        let active = unsafe { WTSGetActiveConsoleSessionId() };
+        if session == 0 || session == u32::MAX || session != active {
+            report(&format!("Rejected session {session}; active console {active}"));
             return;
         }
         let deadline = Instant::now() + Duration::from_secs(1);
         while Instant::now() < deadline {
-            let mut byte = 0_u8;
-            let mut read = 0_u32;
-            // SAFETY: buffer имеет один байт, read валиден; synchronous NOWAIT I/O.
-            let ok = unsafe { ReadFile(raw, &mut byte, 1, &mut read, null_mut()) };
-            if ok != 0 && read == 1 {
-                if byte == HEARTBEAT {
-                    update(state, |s| s.last = Some((session, Instant::now())));
-                }
+            let mut available = 0_u32;
+            // SAFETY: Peek не потребляет данные; out-pointer валиден.
+            let ok = unsafe {
+                PeekNamedPipe(raw, null_mut(), 0, null_mut(), &mut available, null_mut())
+            };
+            if ok == 0 {
+                report(&format!("Peek pipe failed: {}", io::Error::last_os_error()));
                 return;
             }
-            if ok == 0 && io::Error::last_os_error().raw_os_error() != Some(ERROR_NO_DATA as i32) {
+            if available > 0 {
+                let mut byte = 0_u8;
+                let mut read = 0_u32;
+                // SAFETY: один читатель, Peek подтвердил доступность байта.
+                let ok = unsafe { ReadFile(raw, &mut byte, 1, &mut read, null_mut()) };
+                if ok != 0 && read == 1 && byte == HEARTBEAT {
+                    update(state, |s| s.last = Some((session, Instant::now())));
+                    report(&format!("Heartbeat accepted; session {session}"));
+                } else {
+                    report("Invalid or interrupted heartbeat");
+                }
                 return;
             }
             thread::sleep(TICK);
         }
+        report("Heartbeat read deadline expired");
+    }
+}
+
+/// Сохраняет один диагностический снимок в защищённом каталоге службы.
+fn report(message: &str) {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let _ = fs::write(dir.join("pipe-status.txt"), format!("{message}\n"));
     }
 }

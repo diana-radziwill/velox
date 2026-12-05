@@ -121,3 +121,7 @@ Secure Boot и обе UEFI NVRAM сохраняются. ISO меняется т
 
 Служба LocalSystem подтверждена реальным VGP подключением. Session Agent,
 проверка автозапуска и Named Pipe на Windows остаются ручной проверкой.
+
+При waiting и запущенном Session Agent обновите Guest Tools. Diagnostics.cmd
+показывает NAMED PIPE SERVER и SESSION AGENT CLIENT отдельно. Запись heartbeat
+на стороне клиента не является ACK; connected подтверждает приём сервером.

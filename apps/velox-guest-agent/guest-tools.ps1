@@ -10,6 +10,7 @@ $dir = Join-Path $env:ProgramFiles 'Velox Guest Tools'
 $exe = Join-Path $dir 'velox-guest-agent.exe'
 $imagePath = '"' + $exe + '" --service'
 $statusFile = Join-Path $dir 'worker-status.txt'
+$pipeStatusFile = Join-Path $dir 'pipe-status.txt'
 $sessionExe = Join-Path $dir 'velox-session-agent.exe'
 $runKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
 $runName = 'VeloxSessionAgent'
@@ -29,7 +30,7 @@ if (-not $Uninstall) {
     }
 }
 # Reject junctions/symlinks before touching any installed files.
-foreach ($path in @($dir, $exe, $statusFile, $sessionExe)) {
+foreach ($path in @($dir, $exe, $statusFile, $pipeStatusFile, $sessionExe)) {
     if ((Test-Path -LiteralPath $path) -and
         ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "Unexpected reparse point: $path"
@@ -69,6 +70,9 @@ if ($Uninstall) {
     if (Test-Path -LiteralPath $statusFile -PathType Leaf) {
         Remove-Item -LiteralPath $statusFile
     }
+    if (Test-Path -LiteralPath $pipeStatusFile -PathType Leaf) {
+        Remove-Item -LiteralPath $pipeStatusFile
+    }
     if ($null -ne $previousRun) {
         Remove-ItemProperty -LiteralPath $runKey -Name $runName
     }
@@ -101,7 +105,7 @@ $acl.AddAccessRule($readRule)
 Set-Acl -LiteralPath $dir -AclObject $acl
 # Recreate files so they inherit the protected ACL rather than retaining
 # an old explicit ACL or overwriting an existing hard-linked file.
-foreach ($path in @($exe, $statusFile, $sessionExe)) {
+foreach ($path in @($exe, $statusFile, $pipeStatusFile, $sessionExe)) {
     if (Test-Path -LiteralPath $path -PathType Leaf) {
         Remove-Item -LiteralPath $path -Force
     }

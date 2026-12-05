@@ -15,8 +15,9 @@
 - Узкая FFI-граница crates/velox-winipc/src/pipe.rs — исключение из общего
   запрета unsafe: указатели валидны в пределах вызовов, SD освобождается
   LocalFree, OwnedHandle владеет handle, нет async raw-buffer lifetimes.
-  Остальной workspace сохраняет forbid unsafe. NOWAIT используется для
-  ограниченного опроса, один клиент не удерживает сервер более секунды.
+  Остальной workspace сохраняет forbid unsafe. ConnectNamedPipe работает в PIPE_WAIT только в выделенном потоке, не блокируя VGP;
+  PeekNamedPipe ограничивает ожидание данных клиента одной секундой. PIPE_NOWAIT
+  удалён после обнаружения неоднозначного успеха ConnectNamedPipe без клиента.
 - VGP v1 HelloAck содержит build marker +session1; старые хосты продолжают
   Hello/Ping. Новый хост запрашивает SessionStatus только при этом маркере.
   Фиксированный payload 5 байт: состояние и u32 session ID. Это первый

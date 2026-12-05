@@ -21,6 +21,22 @@ if ($null -eq $runEntry) {
 } else {
     Write-Host $runEntry.Value
 }
+Write-Host '=== NAMED PIPE SERVER ==='
+$pipeStatus = Join-Path $env:ProgramFiles 'Velox Guest Tools\pipe-status.txt'
+if (Test-Path -LiteralPath $pipeStatus) {
+    Get-Content -LiteralPath $pipeStatus -Encoding UTF8
+    Write-Host ('Updated: ' + (Get-Item -LiteralPath $pipeStatus).LastWriteTime)
+} else {
+    Write-Host 'No server status yet'
+}
+Write-Host '=== SESSION AGENT CLIENT ==='
+$clientStatus = Join-Path $env:LOCALAPPDATA 'VeloxSessionAgent-status.txt'
+if (Test-Path -LiteralPath $clientStatus) {
+    Get-Content -LiteralPath $clientStatus -Encoding UTF8
+    Write-Host ('Updated: ' + (Get-Item -LiteralPath $clientStatus).LastWriteTime)
+} else {
+    Write-Host 'No client status in this user profile'
+}
 Write-Host '=== VIRTIO SERIAL DRIVER ==='
 Get-CimInstance Win32_SystemDriver -Filter "Name='VirtioSerial'" |
     Format-List Name, State, Status
