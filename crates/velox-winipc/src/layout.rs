@@ -3,7 +3,10 @@ use std::ptr::null_mut;
 use velox_protocol::layout::{LayoutSnapshot, MAX_LAYOUTS};
 use windows_sys::Win32::UI::{
     Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList},
-    WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+    WindowsAndMessaging::{
+        GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, PostMessageW,
+        WM_INPUTLANGCHANGEREQUEST,
+    },
 };
 
 /// Читает HKL foreground-потока, а не фонового Session Agent.
@@ -44,4 +47,48 @@ pub(super) fn snapshot() -> Option<LayoutSnapshot> {
             .collect(),
     };
     value.valid().then_some(value)
+}
+
+/// Просит активное приложение переключиться на уже загруженный HKL.
+/// Успешный PostMessage не доказывает применение; это проверяет следующий снимок.
+pub(super) fn request(target: u64) -> bool {
+    let Some(value) = snapshot() else {
+        return false;
+    };
+    if !value.loaded.contains(&target) {
+        return false;
+    }
+    if value.active == target {
+        return true;
+    }
+    let Ok(target) = usize::try_from(target) else {
+        return false;
+    };
+    // SAFETY: читаем текущий foreground HWND и его поток.
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_null() {
+        return false;
+    }
+    let thread = unsafe { GetWindowThreadProcessId(window, null_mut()) };
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: буфер GUI thread info и его размер валидны.
+    if thread == 0 || unsafe { GetGUIThreadInfo(thread, &mut info) } == 0 {
+        return false;
+    }
+    let focus = if info.hwndFocus.is_null() {
+        window
+    } else {
+        info.hwndFocus
+    };
+    // SAFETY: не меняем фокус и не прикрепляем поток; перепроверяем HWND.
+    if unsafe { GetForegroundWindow() } != window
+        || unsafe { GetWindowThreadProcessId(focus, null_mut()) } != thread
+    {
+        return false;
+    }
+    // SAFETY: HKL взят из списка текущей сессии, LPARAM не является буфером.
+    unsafe { PostMessageW(focus, WM_INPUTLANGCHANGEREQUEST, 0, target as isize) != 0 }
 }

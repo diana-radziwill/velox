@@ -3,6 +3,8 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("Velox CLI поддерживает только Linux-хост");
 
+mod layout_sync;
+
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -45,6 +47,7 @@ fn print_help() {
     println!("  vm-start <id>                Запустить Windows через демон (без экрана)");
     println!("  vm-status <id>               Получить состояние QEMU");
     println!("  vm-guest-status <id>         Состояние Velox Guest Agent");
+    println!("  vm-layout-sync <id> <to-guest|to-host> <keyboard>  Явная синхронизация US/RU");
     println!("  vm-view <id>                 Открыть SPICE Viewer (временный внешний клиент)");
     println!("  vm-pause <id>                Приостановить выполнение Windows");
     println!(
@@ -592,6 +595,7 @@ fn main() -> ExitCode {
         Some("vm-start") => run_vm_action("vm-start", args),
         Some("vm-status") => run_vm_action("vm-status", args),
         Some("vm-guest-status") => run_guest_status(args),
+        Some("vm-layout-sync") => layout_sync::run(args),
         Some("vm-view") => run_vm_view(args),
         Some("vm-pause") => run_vm_action("vm-pause", args),
         Some("vm-resume") => run_vm_action("vm-resume", args),

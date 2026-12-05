@@ -2,7 +2,7 @@
 
 use std::io::{self, Read, Write};
 use velox_protocol::{
-    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, LAYOUT_EXTENSION, Message, SESSION_EXTENSION,
+    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, LAYOUT_EXTENSION, LAYOUT_SET_EXTENSION, Message, SESSION_EXTENSION,
     SessionStatus, read_frame, write_frame,
 };
 
@@ -16,6 +16,7 @@ pub fn serve(
         Option<velox_protocol::display::DisplayRequest>,
     ) -> Option<velox_protocol::display::DisplayResult>,
     layout: impl Fn() -> Option<velox_protocol::layout::LayoutSnapshot>,
+    layout_set: impl Fn(u64) -> bool,
 ) -> io::Result<()> {
     let mut connected = false;
     loop {
@@ -25,9 +26,10 @@ pub fn serve(
                 connected = true;
                 Message::HelloAck {
                     agent_version: format!(
-                        "{}{}{}{}{}",
+                        "{}{}{}{}{}{}",
                         env!("CARGO_PKG_VERSION"),
                         LAYOUT_EXTENSION,
+                        LAYOUT_SET_EXTENSION,
                         DISPLAY_EXTENSION,
                         CLIPBOARD_EXTENSION,
                         SESSION_EXTENSION
@@ -40,6 +42,9 @@ pub fn serve(
                 Message::ClipboardState(clipboard(Some(text)))
             }
             Message::LayoutQuery if connected => Message::LayoutState(layout()),
+            Message::LayoutSet(target) if connected => {
+                Message::LayoutSetAck(target.is_some_and(&layout_set))
+            }
             Message::DisplayExchange(request) if connected => {
                 Message::DisplayReply(display(request))
             }
@@ -123,7 +128,8 @@ mod tests {
                 || SessionStatus::Waiting,
                 |_| None,
                 |_| None,
-                || None
+                || None,
+                |_| false
             )
             .unwrap_err()
             .kind(),
@@ -136,9 +142,10 @@ mod tests {
                 request_id: 1,
                 message: Message::HelloAck {
                     agent_version: format!(
-                        "{}{}{}{}{}",
+                        "{}{}{}{}{}{}",
                         env!("CARGO_PKG_VERSION"),
                         LAYOUT_EXTENSION,
+                        LAYOUT_SET_EXTENSION,
                         DISPLAY_EXTENSION,
                         CLIPBOARD_EXTENSION,
                         SESSION_EXTENSION
@@ -192,7 +199,8 @@ mod tests {
                 || SessionStatus::Waiting,
                 |_| None,
                 |_| None,
-                || None
+                || None,
+                |_| false
             )
             .unwrap_err()
             .kind(),

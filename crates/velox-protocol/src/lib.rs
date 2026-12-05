@@ -15,6 +15,7 @@ pub const SESSION_EXTENSION: &str = "+session1";
 pub const CLIPBOARD_EXTENSION: &str = "+clip1";
 pub const DISPLAY_EXTENSION: &str = "+display1";
 pub const LAYOUT_EXTENSION: &str = "+layout1";
+pub const LAYOUT_SET_EXTENSION: &str = "+layout2";
 
 pub mod clipboard;
 pub mod display;
@@ -46,6 +47,8 @@ pub enum Message {
     DisplayReply(Option<DisplayResult>),
     LayoutQuery,
     LayoutState(Option<LayoutSnapshot>),
+    LayoutSet(Option<u64>),
+    LayoutSetAck(bool),
 }
 
 /// Запрос и ответ используют одинаковый ненулевой идентификатор.
@@ -78,6 +81,8 @@ pub fn write_frame(writer: &mut impl Write, frame: &Frame) -> io::Result<()> {
     let mut clip_body = Vec::new();
     let mut display_body = [0_u8; 9];
     let layout_body;
+    let layout_target;
+    let layout_ack;
     let (kind, body): (u32, &[u8]) = match &frame.message {
         Message::Hello => (1, &[]),
         Message::HelloAck { agent_version } if valid_version(agent_version) => {
@@ -135,6 +140,16 @@ pub fn write_frame(writer: &mut impl Write, frame: &Frame) -> io::Result<()> {
             (11, &display_body)
         }
         Message::DisplayExchange(_) | Message::DisplayReply(_) => return Err(invalid()),
+        Message::LayoutSet(None) => (14, &[]),
+        Message::LayoutSet(Some(value)) if *value != 0 => {
+            layout_target = value.to_be_bytes();
+            (14, &layout_target)
+        }
+        Message::LayoutSet(Some(_)) => return Err(invalid()),
+        Message::LayoutSetAck(value) => {
+            layout_ack = [u8::from(*value)];
+            (15, &layout_ack)
+        }
         Message::LayoutQuery => (12, &[]),
         Message::LayoutState(None) => (13, &[]),
         Message::LayoutState(Some(value)) => {
@@ -181,6 +196,8 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
                 | (7 | 8, 1..=MAX_PAYLOAD)
                 | (10 | 11, 0 | 9)
                 | (13, 0 | 16..=MAX_LAYOUT_BYTES)
+                | (14, 0 | 8)
+                | (15, 1)
         )
     {
         return Err(invalid());
@@ -229,6 +246,15 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
             }
         }
         9 => Message::ClipboardOff,
+        14 if length == 0 => Message::LayoutSet(None),
+        14 => {
+            let value = u64::from_be_bytes(body[..8].try_into().map_err(|_| invalid())?);
+            if value == 0 {
+                return Err(invalid());
+            }
+            Message::LayoutSet(Some(value))
+        }
+        15 if body[0] <= 1 => Message::LayoutSetAck(body[0] == 1),
         12 => Message::LayoutQuery,
         13 if length == 0 => Message::LayoutState(None),
         13 => Message::LayoutState(Some(

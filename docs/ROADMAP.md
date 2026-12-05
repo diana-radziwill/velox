@@ -203,3 +203,5 @@ Guest Agent Connectivity Foundation подтверждён на Windows 11 / Oma
 ### Input Language Controller — первый этап
 - [ ] Read-only +layout1: HKL активного окна Windows и загруженные HKL через Session Agent, Named Pipe и VGP. Проверить на реальном госте.
 - [ ] Сопоставление постоянных Windows KLID / TIP с XKB layout + variant, получение пользовательского порядка, Hyprland backend и двустороннее переключение с защитой от циклов.
+
+- [ ] Явный двусторонний US/RU sync через vm-layout-sync, +layout2 и heartbeat 5; проверить на физической клавиатуре и обычном окне Windows. Автоматический режим пока не включён.

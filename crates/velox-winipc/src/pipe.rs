@@ -42,6 +42,7 @@ const HEARTBEAT: u8 = 1;
 const CLIPBOARD_HEARTBEAT: u8 = 2;
 const DISPLAY_HEARTBEAT: u8 = 3;
 const LAYOUT_HEARTBEAT: u8 = 4;
+const LAYOUT_SET_HEARTBEAT: u8 = 5;
 const LEASE: Duration = Duration::from_secs(8);
 
 // SYSTEM владеет сервером. Клиенту доступны запись данных, атрибуты,
@@ -125,12 +126,23 @@ pub fn clipboard_heartbeat(
 ) -> io::Result<()> {
     let mut pipe = open_client(CLIENT_ACCESS)?;
     verify_owner(&pipe)?;
-    pipe.write_all(&[LAYOUT_HEARTBEAT])?;
+    pipe.write_all(&[LAYOUT_SET_HEARTBEAT])?;
     write_frame(
         &mut pipe,
         &Frame {
             request_id: 3,
             message: Message::LayoutState(crate::layout::snapshot()),
+        },
+    )?;
+    let request = read_frame(&mut PipeReader::new(pipe.as_raw_handle()))?;
+    let Message::LayoutSet(target) = request.message else {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid layout request"));
+    };
+    write_frame(
+        &mut pipe,
+        &Frame {
+            request_id: request.request_id,
+            message: Message::LayoutSetAck(target.is_none_or(crate::layout::request)),
         },
     )?;
     let request = read_frame(&mut PipeReader::new(pipe.as_raw_handle()))?;
@@ -233,6 +245,8 @@ struct State {
     display_pending: Option<(u32, Instant, DisplayRequest)>,
     display_result: Option<(u32, DisplayResult)>,
     layout: Option<(u32, Instant, LayoutSnapshot)>,
+    layout_set_capable: bool,
+    layout_pending: Option<(u32, Instant, u64)>,
 }
 
 /// Монитор с ограниченным состоянием; живёт в VGP worker, не в UI.
@@ -300,6 +314,23 @@ impl Monitor {
             .take()
             .filter(|(sid, _)| *sid == id)
             .map(|(_, value)| value)
+    }
+
+    /// Принимает одно короткоживущее задание для активной сессии.
+    pub fn request_layout(&self, target: u64) -> bool {
+        let Some(id) = self.snapshot().flatten() else {
+            return false;
+        };
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.layout_set_capable
+            || !state.layout.as_ref().is_some_and(|(sid, at, value)| {
+                *sid == id && at.elapsed() < LEASE && value.loaded.contains(&target)
+            })
+        {
+            return false;
+        }
+        state.layout_pending = Some((id, Instant::now(), target));
+        true
     }
 
     /// Свежий снимок раскладок только от текущей консольной сессии.
@@ -451,13 +482,13 @@ impl Server {
         if reader.read_exact(&mut byte).is_err()
             || !matches!(
                 byte[0],
-                HEARTBEAT | CLIPBOARD_HEARTBEAT | DISPLAY_HEARTBEAT | LAYOUT_HEARTBEAT
+                HEARTBEAT | CLIPBOARD_HEARTBEAT | DISPLAY_HEARTBEAT | LAYOUT_HEARTBEAT | LAYOUT_SET_HEARTBEAT
             )
         {
             report("Invalid or interrupted heartbeat");
             return;
         }
-        let layout = if byte[0] == LAYOUT_HEARTBEAT {
+        let layout = if matches!(byte[0], LAYOUT_HEARTBEAT | LAYOUT_SET_HEARTBEAT) {
             match read_frame(&mut reader) {
                 Ok(Frame {
                     request_id: 3,
@@ -480,13 +511,42 @@ impl Server {
                 s.clear_clipboard();
                 s.display_pending = None;
                 s.display_result = None;
+                s.layout_pending = None;
             }
             s.last = Some((session, Instant::now()));
             s.layout = layout.map(|value| (session, Instant::now(), value));
+            s.layout_set_capable = byte[0] == LAYOUT_SET_HEARTBEAT;
+            if !s.layout_set_capable {
+                s.layout_pending = None;
+            }
         });
+        if byte[0] == LAYOUT_SET_HEARTBEAT {
+            // SAFETY: повторная проверка активной консоли перед передачей команды.
+            let active = unsafe { WTSGetActiveConsoleSessionId() };
+            let target = {
+                let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                s.layout_pending.take().filter(|(sid, at, target)| {
+                    *sid == session && active == session
+                        && at.elapsed() < Duration::from_secs(4)
+                        && s.layout.as_ref().is_some_and(|(_, _, v)| v.loaded.contains(target))
+                }).map(|(_, _, target)| target)
+            };
+            let result = write_frame(
+                &mut &self.0,
+                &Frame {
+                    request_id: 4,
+                    message: Message::LayoutSet(target),
+                },
+            )
+            .and_then(|_| read_frame(&mut PipeReader::new(raw)));
+            if !matches!(result, Ok(Frame { request_id: 4, message: Message::LayoutSetAck(_) })) {
+                report("Layout exchange failed");
+                return;
+            }
+        }
         if matches!(
             byte[0],
-            CLIPBOARD_HEARTBEAT | DISPLAY_HEARTBEAT | LAYOUT_HEARTBEAT
+            CLIPBOARD_HEARTBEAT | DISPLAY_HEARTBEAT | LAYOUT_HEARTBEAT | LAYOUT_SET_HEARTBEAT
         ) {
             let message = state
                 .lock()
@@ -522,7 +582,7 @@ impl Server {
                 }
             }
         }
-        if matches!(byte[0], DISPLAY_HEARTBEAT | LAYOUT_HEARTBEAT) {
+        if matches!(byte[0], DISPLAY_HEARTBEAT | LAYOUT_HEARTBEAT | LAYOUT_SET_HEARTBEAT) {
             // SAFETY: функция не принимает указатели.
             let active = unsafe { WTSGetActiveConsoleSessionId() };
             let request = state

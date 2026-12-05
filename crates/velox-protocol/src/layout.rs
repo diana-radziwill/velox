@@ -60,6 +60,10 @@ mod tests {
         };
         for message in [
             Message::LayoutQuery,
+            Message::LayoutSet(None),
+            Message::LayoutSet(Some(0x0419_0419)),
+            Message::LayoutSetAck(true),
+            Message::LayoutSetAck(false),
             Message::LayoutState(None),
             Message::LayoutState(Some(value.clone())),
         ] {
@@ -95,6 +99,14 @@ mod tests {
         ] {
             assert!(value.encode().is_none());
         }
+        assert!(write_frame(
+            &mut Vec::new(),
+            &Frame {
+                request_id: 7,
+                message: Message::LayoutSet(Some(0)),
+            },
+        )
+        .is_err());
         assert!(LayoutSnapshot::decode(&[0; 17]).is_none());
         assert!(LayoutSnapshot::decode(&[0; 16]).is_none());
     }

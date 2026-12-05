@@ -13,12 +13,13 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 use velox_protocol::{
-    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, LAYOUT_EXTENSION, Message, SESSION_EXTENSION,
+    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, LAYOUT_EXTENSION, LAYOUT_SET_EXTENSION, Message, SESSION_EXTENSION,
     SessionStatus, VERSION, layout::LayoutSnapshot, read_frame, write_frame,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 const INTERVAL: Duration = Duration::from_secs(2);
+type LayoutPending = Option<(u32, Instant, u64)>;
 
 #[derive(Clone, Default)]
 enum Status {
@@ -38,6 +39,7 @@ pub struct GuestConnection {
     status: Arc<Mutex<Status>>,
     clipboard: Arc<Mutex<Clipboard>>,
     display: Arc<Mutex<Display>>,
+    layout_pending: Arc<Mutex<LayoutPending>>,
 }
 
 impl GuestConnection {
@@ -49,6 +51,8 @@ impl GuestConnection {
         let worker_clipboard = Arc::clone(&clipboard);
         let display = Arc::new(Mutex::new(Display::default()));
         let worker_display = Arc::clone(&display);
+        let layout_pending = Arc::new(Mutex::new(None));
+        let worker_layout = Arc::clone(&layout_pending);
         let worker_stop = Arc::clone(&stop);
         let worker_status = Arc::clone(&status);
         thread::spawn(move || {
@@ -60,6 +64,7 @@ impl GuestConnection {
                         &worker_status,
                         &worker_clipboard,
                         &worker_display,
+                        &worker_layout,
                     );
                 }
                 worker_clipboard
@@ -71,6 +76,7 @@ impl GuestConnection {
                     .unwrap_or_else(|e| e.into_inner())
                     .cancel();
                 set_status(&worker_status, Status::Waiting);
+                *worker_layout.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 wait(&worker_stop, INTERVAL);
             }
         });
@@ -79,6 +85,7 @@ impl GuestConnection {
             status,
             clipboard,
             display,
+            layout_pending,
         }
     }
 
@@ -137,6 +144,28 @@ impl GuestConnection {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .snapshot(serial)
+    }
+
+    /// Принимает запрос только для загруженного HKL текущей сессии.
+    pub fn request_layout(&self, target: u64) -> Result<(), String> {
+        let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        let Status::Connected {
+            agent_version,
+            session: Some(SessionStatus::Connected(session)),
+            layout: Some(value),
+            ..
+        } = &*status else {
+            return Err("Layout snapshot unavailable".into());
+        };
+        if !agent_version.contains(LAYOUT_SET_EXTENSION) {
+            return Err("Layout set extension unavailable; update Guest Tools".into());
+        }
+        if !value.loaded.contains(&target) {
+            return Err("HKL not loaded in Windows".into());
+        }
+        *self.layout_pending.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((*session, Instant::now(), target));
+        Ok(())
     }
 
     /// Возвращает только подтверждённое handshake/heartbeat состояние.
@@ -245,6 +274,7 @@ fn run_session(
     status: &Mutex<Status>,
     clipboard: &Mutex<Clipboard>,
     display: &Mutex<Display>,
+    layout_pending: &Mutex<LayoutPending>,
 ) -> io::Result<()> {
     let Message::HelloAck { agent_version } = exchange(stream, stop, 1, Message::Hello)? else {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "VGP HelloAck"));
@@ -253,6 +283,7 @@ fn run_session(
     let supports_clipboard = agent_version.contains(CLIPBOARD_EXTENSION);
     let supports_display = agent_version.contains(DISPLAY_EXTENSION);
     let supports_layout = agent_version.contains(LAYOUT_EXTENSION);
+    let supports_layout_set = agent_version.contains(LAYOUT_SET_EXTENSION);
     let mut previous_session = None;
     let mut id = 2_u32;
     while !stop.load(Ordering::Acquire) {
@@ -289,6 +320,18 @@ fn run_session(
         } else {
             None
         };
+        let pending = layout_pending.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((sid, at, target)) = pending
+            && supports_layout_set
+            && session == Some(SessionStatus::Connected(sid))
+            && at.elapsed() < Duration::from_secs(4)
+            && layout.as_ref().is_some_and(|value| value.loaded.contains(&target) && value.active != target)
+        {
+            let Message::LayoutSetAck(_) = exchange(stream, stop, id, Message::LayoutSet(Some(target)))? else {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "VGP layout set reply"));
+            };
+            id = id.checked_add(1).unwrap_or(2);
+        }
         set_status(
             status,
             Status::Connected {
@@ -420,6 +463,7 @@ mod tests {
             &status,
             &Mutex::new(Clipboard::default()),
             &Mutex::new(Display::default()),
+            &Mutex::new(None),
         );
         worker.join().unwrap();
         assert!(result.is_err());

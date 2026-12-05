@@ -206,6 +206,15 @@ impl Supervisor {
             .display_status(serial))
     }
 
+    /// Ставит одно задание раскладки в VGP worker.
+    pub fn request_layout(&self, id: &str, target: u64) -> Result<(), String> {
+        self.sessions
+            .get(id)
+            .and_then(|s| s.guest.as_ref())
+            .ok_or("Guest Agent offline")?
+            .request_layout(target)
+    }
+
     /// Возвращает состояние VGP без обращения к QMP или ожидания гостя.
     pub fn guest_status(&self, id: &str) -> serde_json::Value {
         match self
