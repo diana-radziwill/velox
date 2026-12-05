@@ -17,7 +17,7 @@ use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
 
 const MAX_PENDING: usize = 512;
 
-/// Native focus/pointer must match the Viewer surface before forwarding.
+/// Передача возможна только при запросе и фокусе указателя и клавиатуры на поверхности Viewer.
 fn input_allowed(requested: bool, focused: bool, pointer_inside: bool, failed: bool) -> bool {
     requested && focused && pointer_inside && !failed
 }
@@ -147,6 +147,9 @@ impl WaylandKeyboard {
 
     /// Обрабатывает уже прочитанные GPUI события без блокирующего чтения.
     pub(super) fn poll(&mut self, transport: &Viewer) -> bool {
+        if self.state.failed {
+            return false;
+        }
         if self.queue.dispatch_pending(&mut self.state).is_err() {
             self.state.failed = true;
             self.state.lose_surface();
@@ -233,8 +236,12 @@ impl State {
 
     /// Сбрасывает нажатые клавиши и отключает inhibitor при выходе из гостя.
     fn refresh(&mut self, qh: &QueueHandle<Self>) {
-        if !input_allowed(self.requested, self.focused, self.pointer_inside, self.failed)
-            || self.keyboard.is_none()
+        if !input_allowed(
+            self.requested,
+            self.focused,
+            self.pointer_inside,
+            self.failed,
+        ) || self.keyboard.is_none()
         {
             self.pending.extend(self.pressed.release());
             self.release_side_mouse();
@@ -424,7 +431,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 button,
                 state: WEnum::Value(button_state),
                 ..
-            } if input_allowed(state.requested, state.focused, state.pointer_inside, state.failed) => {
+            } if input_allowed(
+                state.requested,
+                state.focused,
+                state.pointer_inside,
+                state.failed,
+            ) =>
+            {
                 if let Some(button) = SideButton::from_evdev(button) {
                     let down = button_state == wl_pointer::ButtonState::Pressed;
                     let held = &mut state.side_held[button.index()];
@@ -475,7 +488,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 key,
                 state: WEnum::Value(key_state),
                 ..
-            } if input_allowed(state.requested, state.focused, state.pointer_inside, state.failed) => {
+            } if input_allowed(
+                state.requested,
+                state.focused,
+                state.pointer_inside,
+                state.failed,
+            ) =>
+            {
                 state.received_keys = state.received_keys.saturating_add(1);
                 if !state.keyboard_enabled {
                     return;
