@@ -586,7 +586,10 @@ impl Store {
                 let Some(id) = request["id"].as_str() else {
                     return json!({"ok": false, "error": "не указан ID"});
                 };
-                let Some(video) = request["video"].as_str().and_then(velox_qemu::WindowsVideo::parse) else {
+                let Some(video) = request["video"]
+                    .as_str()
+                    .and_then(velox_qemu::WindowsVideo::parse)
+                else {
                     return json!({"ok": false, "error": "video должен быть std или virtio"});
                 };
                 let Some(saved) = self.machines.get(id) else {
@@ -1193,11 +1196,11 @@ impl Store {
                                         &saved.config,
                                         media,
                                         WindowsLaunchOptions {
-                                             tpm2_enabled: saved.tpm2_enabled,
-                                             secure_boot_enabled: saved.secure_boot_enabled,
-                                             identity: saved.hardware_identity.as_ref(),
-                                             video: saved.video,
-                                         },
+                                            tpm2_enabled: saved.tpm2_enabled,
+                                            secure_boot_enabled: saved.secure_boot_enabled,
+                                            identity: saved.hardware_identity.as_ref(),
+                                            video: saved.video,
+                                        },
                                         &state,
                                     )
                                 })
@@ -1730,7 +1733,10 @@ mod tests {
             store.handle(&json!({"command": "video-set", "id": "test", "video": "std"}))["ok"],
             true
         );
-        assert_eq!(saved_json(&Store::open(path.clone()).unwrap().machines["test"])["video"], "std");
+        assert_eq!(
+            saved_json(&Store::open(path.clone()).unwrap().machines["test"])["video"],
+            "std"
+        );
         fs::remove_file(path).unwrap();
     }
 

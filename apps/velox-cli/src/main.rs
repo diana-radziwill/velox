@@ -235,7 +235,11 @@ fn run_vm_video_set(mut args: impl Iterator<Item = String>) -> Result<(), String
     let reply = daemon_request(serde_json::json!({
         "command": "video-set", "id": id, "video": video,
     }))?;
-    println!("{} — video {}", id, reply["video"].as_str().unwrap_or("unknown"));
+    println!(
+        "{} — video {}",
+        id,
+        reply["video"].as_str().unwrap_or("unknown")
+    );
     Ok(())
 }
 
