@@ -35,8 +35,16 @@ foreach ($path in @($dir, $exe, $statusFile, $sessionExe)) {
         throw "Unexpected reparse point: $path"
     }
 }
-$previousRun = Get-ItemPropertyValue -LiteralPath $runKey -Name $runName -ErrorAction SilentlyContinue
-if ($previousRun -and $previousRun -ne $runValue) {
+# A missing Run value is normal on first install. Read the key, not a
+# potentially nonexistent named property (Windows PowerShell 5.1 can throw).
+function Get-VeloxRunEntry($key, $name) {
+    $properties = Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+    $entry = $properties.PSObject.Properties[$name]
+    if ($null -ne $entry) { return $entry.Value }
+    return $null
+}
+$previousRun = Get-VeloxRunEntry $runKey $runName
+if ($null -ne $previousRun -and $previousRun -ne $runValue) {
     throw 'Existing Session Agent autostart has an unexpected path.'
 }
 # Only stop our installed Session Agent; never kill arbitrary processes by name.
@@ -61,7 +69,7 @@ if ($Uninstall) {
     if (Test-Path -LiteralPath $statusFile -PathType Leaf) {
         Remove-Item -LiteralPath $statusFile
     }
-    if ($previousRun) {
+    if ($null -ne $previousRun) {
         Remove-ItemProperty -LiteralPath $runKey -Name $runName
     }
     if (Test-Path -LiteralPath $sessionExe -PathType Leaf) {

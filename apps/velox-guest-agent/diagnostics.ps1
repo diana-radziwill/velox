@@ -14,7 +14,13 @@ if (Test-Path -LiteralPath $path) {
     Write-Host 'No status file. Install/update Guest Tools first, then check worker processes.'
 }
 Write-Host '=== SESSION AGENT AUTOSTART ==='
-Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name VeloxSessionAgent -ErrorAction SilentlyContinue | Select-Object VeloxSessionAgent
+$runProperties = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+$runEntry = $runProperties.PSObject.Properties['VeloxSessionAgent']
+if ($null -eq $runEntry) {
+    Write-Host 'Not registered'
+} else {
+    Write-Host $runEntry.Value
+}
 Write-Host '=== VIRTIO SERIAL DRIVER ==='
 Get-CimInstance Win32_SystemDriver -Filter "Name='VirtioSerial'" |
     Format-List Name, State, Status
