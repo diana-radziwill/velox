@@ -6,7 +6,7 @@ use crate::rfb::{Input, Viewer};
 use gpui::Window;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_client::backend::{Backend, ObjectId};
-use wayland_client::protocol::{wl_keyboard, wl_registry, wl_seat, wl_surface};
+use wayland_client::protocol::{wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
     zwp_keyboard_shortcuts_inhibit_manager_v1 as manager,
@@ -26,6 +26,8 @@ struct State {
     surface: wl_surface::WlSurface,
     seat: Option<(u32, wl_seat::WlSeat)>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer: Option<wl_pointer::WlPointer>,
+    pointer_inside: bool,
     manager: Option<(u32, manager::ZwpKeyboardShortcutsInhibitManagerV1)>,
     inhibitor: Option<inhibitor::ZwpKeyboardShortcutsInhibitorV1>,
     requested: bool,
@@ -55,17 +57,22 @@ impl WaylandKeyboard {
         // SAFETY: handle предоставлен живым окном GPUI и указывает на wl_surface.
         // Только заимствуем proxy: не меняем его listener/queue и не уничтожаем.
         let id = unsafe {
-            ObjectId::from_ptr(wl_surface::WlSurface::interface(), handle.surface.as_ptr().cast())
+            ObjectId::from_ptr(
+                wl_surface::WlSurface::interface(),
+                handle.surface.as_ptr().cast(),
+            )
         }
         .map_err(|error| error.to_string())?;
-        let surface = wl_surface::WlSurface::from_id(&connection, id)
-            .map_err(|error| error.to_string())?;
+        let surface =
+            wl_surface::WlSurface::from_id(&connection, id).map_err(|error| error.to_string())?;
         let queue = connection.new_event_queue();
         connection.display().get_registry(&queue.handle(), ());
         let state = State {
             surface,
             seat: None,
             keyboard: None,
+            pointer: None,
+            pointer_inside: false,
             manager: None,
             inhibitor: None,
             requested: false,
@@ -136,7 +143,12 @@ impl WaylandKeyboard {
 impl State {
     /// Сбрасывает нажатые клавиши и отключает inhibitor при выходе из гостя.
     fn refresh(&mut self, qh: &QueueHandle<Self>) {
-        if !self.requested || !self.focused || self.failed || self.keyboard.is_none() {
+        if !self.requested
+            || !self.focused
+            || !self.pointer_inside
+            || self.failed
+            || self.keyboard.is_none()
+        {
             self.pending.extend(self.pressed.release());
             self.clear_inhibitor();
             return;
@@ -156,6 +168,16 @@ impl State {
         self.inhibited = false;
     }
 
+    /// Освобождает указатель при исчезновении seat или завершении окна.
+    fn clear_pointer(&mut self) {
+        self.pointer_inside = false;
+        if let Some(pointer) = self.pointer.take()
+            && pointer.version() >= 3
+        {
+            pointer.release();
+        }
+    }
+
     /// Освобождает состояние при исчезновении физической клавиатуры.
     fn clear_keyboard(&mut self) {
         self.focused = false;
@@ -172,6 +194,7 @@ impl State {
 impl Drop for WaylandKeyboard {
     fn drop(&mut self) {
         self.state.clear_keyboard();
+        self.state.clear_pointer();
         if let Some((_, manager)) = self.state.manager.take() {
             manager.destroy();
         }
@@ -202,9 +225,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 state.seat = Some((name, registry.bind(name, version.min(7), qh, ())));
             }
             wl_registry::Event::Global {
-                name,
-                interface,
-                ..
+                name, interface, ..
             } if interface == "zwp_keyboard_shortcuts_inhibit_manager_v1"
                 && state.manager.is_none() =>
             {
@@ -213,6 +234,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
             wl_registry::Event::GlobalRemove { name } => {
                 if state.seat.as_ref().is_some_and(|(id, _)| *id == name) {
                     state.clear_keyboard();
+                    state.clear_pointer();
                     if let Some((_, seat)) = state.seat.take()
                         && seat.version() >= 5
                     {
@@ -252,6 +274,36 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
             } else {
                 state.clear_keyboard();
             }
+            if capabilities.contains(wl_seat::Capability::Pointer) {
+                if state.pointer.is_none() {
+                    state.pointer = Some(seat.get_pointer(qh, ()));
+                }
+            } else {
+                state.clear_pointer();
+            }
+        }
+        state.refresh(qh);
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for State {
+    fn event(
+        state: &mut Self,
+        pointer: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if state.pointer.as_ref() != Some(pointer) {
+            return;
+        }
+        match event {
+            wl_pointer::Event::Enter { surface, .. } => {
+                state.pointer_inside = surface.id() == state.surface.id();
+            }
+            wl_pointer::Event::Leave { .. } => state.pointer_inside = false,
+            _ => return,
         }
         state.refresh(qh);
     }
@@ -278,7 +330,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 key,
                 state: WEnum::Value(key_state),
                 ..
-            } if state.requested && state.focused && !state.failed => {
+            } if state.requested && state.focused && state.pointer_inside && !state.failed => {
                 // Не храним и не обрабатываем клавиши вне захваченного изображения.
                 if state.pending.len() >= MAX_PENDING {
                     state.failed = true;

@@ -302,8 +302,8 @@ fn handshake(stream: &mut UnixStream) -> io::Result<(u16, u16)> {
     // QEMU ExtendedKeyEvent (-258) и LED state (-261). Последний отключает
     // эвристику QEMU, которая иначе сама переключает Caps Lock и Num Lock.
     stream.write_all(&[
-        2, 0, 0, 5, 0, 0, 0, 0, 255, 255, 255, 33, 255, 255, 254, 204, 255, 255, 254, 254,
-        255, 255, 254, 251,
+        2, 0, 0, 5, 0, 0, 0, 0, 255, 255, 255, 33, 255, 255, 254, 204, 255, 255, 254, 254, 255,
+        255, 254, 251,
     ])?;
     request_frame(stream, width, height, false)?;
     Ok((width, height))

@@ -7,7 +7,6 @@ mod keyboard;
 mod wayland_input;
 
 use crate::rfb::{Event, Frame, Input, ResizeStatus, Viewer};
-use wayland_input::WaylandKeyboard;
 use gpui::{
     App, Bounds, Context, CursorStyle, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent,
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
@@ -18,6 +17,7 @@ use image::{Frame as ImageFrame, RgbaImage};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use wayland_input::WaylandKeyboard;
 
 const VIEWPORT_MARGIN: f32 = 24.0;
 const HEADER_HEIGHT: f32 = 68.0;
