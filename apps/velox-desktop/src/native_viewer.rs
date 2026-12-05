@@ -286,10 +286,15 @@ impl NativeViewer {
         if let Some(position) = self.guest_position(x, y) {
             self.last_position = position;
             self.transport.send(Input::Pointer {
-                buttons: self.buttons, x: position.0, y: position.1,
+                buttons: self.buttons,
+                x: position.0,
+                y: position.1,
             });
             for input in scroll_inputs(
-                event.delta, &mut self.wheel_remainder, self.buttons, position,
+                event.delta,
+                &mut self.wheel_remainder,
+                self.buttons,
+                position,
             ) {
                 self.transport.send(input);
             }
@@ -299,23 +304,47 @@ impl NativeViewer {
 
 /// Распознаёт клавиши-модификаторы независимо от раскладки GPUI.
 fn modifier_key(name: &str) -> bool {
-    matches!(name, "shift" | "shiftleft" | "shift-left" | "leftshift"
-        | "shiftright" | "shift-right" | "rightshift"
-        | "control" | "ctrl" | "controlleft" | "control-left" | "leftcontrol"
-        | "controlright" | "control-right" | "rightcontrol"
-        | "alt" | "altleft" | "alt-left" | "leftalt"
-        | "altright" | "alt-right" | "rightalt" | "altgraph" | "altgr"
-        | "super" | "meta" | "win" | "superleft" | "super-left" | "metaleft"
-        | "superright" | "super-right" | "metaright")
+    matches!(
+        name,
+        "shift"
+            | "shiftleft"
+            | "shift-left"
+            | "leftshift"
+            | "shiftright"
+            | "shift-right"
+            | "rightshift"
+            | "control"
+            | "ctrl"
+            | "controlleft"
+            | "control-left"
+            | "leftcontrol"
+            | "controlright"
+            | "control-right"
+            | "rightcontrol"
+            | "alt"
+            | "altleft"
+            | "alt-left"
+            | "leftalt"
+            | "altright"
+            | "alt-right"
+            | "rightalt"
+            | "altgraph"
+            | "altgr"
+            | "super"
+            | "meta"
+            | "win"
+            | "superleft"
+            | "super-left"
+            | "metaleft"
+            | "superright"
+            | "super-right"
+            | "metaright"
+    )
 }
 
 /// Восстанавливает на стороне гостя реальное состояние модификаторов.
 /// Порядок при отпускании обратный, чтобы Ctrl+Shift+F10 корректно завершался.
-fn sync_modifiers(
-    current: &mut Modifiers,
-    requested: Modifiers,
-    out: &mut Vec<Input>,
-) {
+fn sync_modifiers(current: &mut Modifiers, requested: Modifiers, out: &mut Vec<Input>) {
     for (old, new, symbol) in [
         (current.platform, requested.platform, 0xffeb),
         (current.alt, requested.alt, 0xffe9),
@@ -323,7 +352,10 @@ fn sync_modifiers(
         (current.shift, requested.shift, 0xffe1),
     ] {
         if old && !new {
-            out.push(Input::Key { keysym: symbol, down: false });
+            out.push(Input::Key {
+                keysym: symbol,
+                down: false,
+            });
         }
     }
     for (old, new, symbol) in [
@@ -333,7 +365,10 @@ fn sync_modifiers(
         (current.platform, requested.platform, 0xffeb),
     ] {
         if !old && new {
-            out.push(Input::Key { keysym: symbol, down: true });
+            out.push(Input::Key {
+                keysym: symbol,
+                down: true,
+            });
         }
     }
     *current = requested;
@@ -347,14 +382,14 @@ fn keyboard_events(current: &mut Modifiers, stroke: &Keystroke, down: bool) -> V
     // состояние модификатора. Исправляем его, иначе клавиша залипнет в госте.
     let mut target = stroke.modifiers;
     match stroke.key.as_str() {
-        "shift" | "shiftleft" | "shift-left" | "leftshift"
-        | "shiftright" | "shift-right" | "rightshift" => target.shift = down,
-        "control" | "ctrl" | "controlleft" | "control-left" | "leftcontrol"
-        | "controlright" | "control-right" | "rightcontrol" => target.control = down,
-        "alt" | "altleft" | "alt-left" | "leftalt"
-        | "altright" | "alt-right" | "rightalt" | "altgraph" | "altgr" => target.alt = down,
-        "super" | "meta" | "win" | "superleft" | "super-left" | "metaleft"
-        | "superright" | "super-right" | "metaright" => target.platform = down,
+        "shift" | "shiftleft" | "shift-left" | "leftshift" | "shiftright" | "shift-right"
+        | "rightshift" => target.shift = down,
+        "control" | "ctrl" | "controlleft" | "control-left" | "leftcontrol" | "controlright"
+        | "control-right" | "rightcontrol" => target.control = down,
+        "alt" | "altleft" | "alt-left" | "leftalt" | "altright" | "alt-right" | "rightalt"
+        | "altgraph" | "altgr" => target.alt = down,
+        "super" | "meta" | "win" | "superleft" | "super-left" | "metaleft" | "superright"
+        | "super-right" | "metaright" => target.platform = down,
         _ => {}
     }
     if down {
@@ -363,13 +398,17 @@ fn keyboard_events(current: &mut Modifiers, stroke: &Keystroke, down: bool) -> V
     if !modifier_key(stroke.key.as_str()) {
         // key_char учитывает раскладку, но при горячих клавишах нужна
         // физическая клавиша, иначе Ctrl+C может отправить Unicode-символ.
-        let name = if stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.platform {
+        let name = if stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.platform
+        {
             stroke.key.as_str()
         } else {
             stroke.key_char.as_deref().unwrap_or(&stroke.key)
         };
         if let Some(symbol) = keysym(name).or_else(|| keysym(&stroke.key)) {
-            out.push(Input::Key { keysym: symbol, down });
+            out.push(Input::Key {
+                keysym: symbol,
+                down,
+            });
         }
     }
     if !down {
@@ -405,10 +444,14 @@ fn scroll_inputs(
         let wheel_bit = if steps > 0 { positive } else { negative };
         for _ in 0..steps.unsigned_abs() {
             out.push(Input::Button {
-                buttons: held_buttons | wheel_bit, x: position.0, y: position.1,
+                buttons: held_buttons | wheel_bit,
+                x: position.0,
+                y: position.1,
             });
             out.push(Input::Button {
-                buttons: held_buttons, x: position.0, y: position.1,
+                buttons: held_buttons,
+                x: position.0,
+                y: position.1,
             });
         }
     }
@@ -767,31 +810,68 @@ mod tests {
     fn shift_f10_sends_modifier_before_function_key() {
         let mut current = Modifiers::none();
         let pressed = Keystroke {
-            key: "f10".into(), key_char: None, modifiers: Modifiers::shift(),
+            key: "f10".into(),
+            key_char: None,
+            modifiers: Modifiers::shift(),
         };
         let down = keyboard_events(&mut current, &pressed, true);
-        assert!(matches!(down.as_slice(), [
-            Input::Key { keysym: 0xffe1, down: true },
-            Input::Key { keysym: 0xffc7, down: true },
-        ]));
-        let released = Keystroke { modifiers: Modifiers::none(), ..pressed };
+        assert!(matches!(
+            down.as_slice(),
+            [
+                Input::Key {
+                    keysym: 0xffe1,
+                    down: true
+                },
+                Input::Key {
+                    keysym: 0xffc7,
+                    down: true
+                },
+            ]
+        ));
+        let released = Keystroke {
+            modifiers: Modifiers::none(),
+            ..pressed
+        };
         let up = keyboard_events(&mut current, &released, false);
-        assert!(matches!(up.as_slice(), [
-            Input::Key { keysym: 0xffc7, down: false },
-            Input::Key { keysym: 0xffe1, down: false },
-        ]));
+        assert!(matches!(
+            up.as_slice(),
+            [
+                Input::Key {
+                    keysym: 0xffc7,
+                    down: false
+                },
+                Input::Key {
+                    keysym: 0xffe1,
+                    down: false
+                },
+            ]
+        ));
     }
 
     #[test]
     fn shift_releases_even_if_gpui_reports_stale_modifier_state() {
         let mut current = Modifiers::none();
         let pressed = Keystroke {
-            key: "shift".into(), key_char: None, modifiers: Modifiers::shift(),
+            key: "shift".into(),
+            key_char: None,
+            modifiers: Modifiers::shift(),
         };
         let down = keyboard_events(&mut current, &pressed, true);
         let up = keyboard_events(&mut current, &pressed, false);
-        assert!(matches!(down.as_slice(), [Input::Key { keysym: 0xffe1, down: true }]));
-        assert!(matches!(up.as_slice(), [Input::Key { keysym: 0xffe1, down: false }]));
+        assert!(matches!(
+            down.as_slice(),
+            [Input::Key {
+                keysym: 0xffe1,
+                down: true
+            }]
+        ));
+        assert!(matches!(
+            up.as_slice(),
+            [Input::Key {
+                keysym: 0xffe1,
+                down: false
+            }]
+        ));
         assert_eq!(current, Modifiers::none());
     }
 
@@ -799,38 +879,77 @@ mod tests {
     fn ctrl_c_is_not_sent_as_unicode_character() {
         let mut current = Modifiers::none();
         let key = Keystroke {
-            key: "c".into(), key_char: Some("с".into()), modifiers: Modifiers::control(),
+            key: "c".into(),
+            key_char: Some("с".into()),
+            modifiers: Modifiers::control(),
         };
         let down = keyboard_events(&mut current, &key, true);
-        assert!(matches!(down.as_slice(), [
-            Input::Key { keysym: 0xffe3, down: true },
-            Input::Key { keysym: 0x63, down: true },
-        ]));
+        assert!(matches!(
+            down.as_slice(),
+            [
+                Input::Key {
+                    keysym: 0xffe3,
+                    down: true
+                },
+                Input::Key {
+                    keysym: 0x63,
+                    down: true
+                },
+            ]
+        ));
     }
 
     #[test]
     fn mouse_wheel_emits_press_release_without_losing_held_click() {
         let mut remainder = (0.0, 0.0);
         let events = scroll_inputs(
-            ScrollDelta::Lines(gpui::point(0.0, -2.0)), &mut remainder, 1, (100, 200),
+            ScrollDelta::Lines(gpui::point(0.0, -2.0)),
+            &mut remainder,
+            1,
+            (100, 200),
         );
         assert_eq!(events.len(), 4);
-        assert!(matches!(events[0], Input::Button { buttons: 17, x: 100, y: 200 }));
-        assert!(matches!(events[1], Input::Button { buttons: 1, x: 100, y: 200 }));
+        assert!(matches!(
+            events[0],
+            Input::Button {
+                buttons: 17,
+                x: 100,
+                y: 200
+            }
+        ));
+        assert!(matches!(
+            events[1],
+            Input::Button {
+                buttons: 1,
+                x: 100,
+                y: 200
+            }
+        ));
         assert_eq!(remainder, (0.0, 0.0));
     }
 
     #[test]
     fn precise_wheel_accumulates_small_steps() {
         let mut remainder = (0.0, 0.0);
-        assert!(scroll_inputs(
-            ScrollDelta::Pixels(gpui::point(px(0.), px(20.))),
-            &mut remainder, 0, (1, 1),
-        ).is_empty());
-        assert_eq!(scroll_inputs(
-            ScrollDelta::Pixels(gpui::point(px(0.), px(40.))),
-            &mut remainder, 0, (1, 1),
-        ).len(), 2);
+        assert!(
+            scroll_inputs(
+                ScrollDelta::Pixels(gpui::point(px(0.), px(20.))),
+                &mut remainder,
+                0,
+                (1, 1),
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            scroll_inputs(
+                ScrollDelta::Pixels(gpui::point(px(0.), px(40.))),
+                &mut remainder,
+                0,
+                (1, 1),
+            )
+            .len(),
+            2
+        );
     }
 
     #[test]
