@@ -68,19 +68,6 @@ pub enum Input {
         scancode: u32,
         down: bool,
     },
-    /// RFB ExtendedDesktopSize: запрос гостю, не гарантия изменения режима.
-    Resize {
-        width: u16,
-        height: u16,
-    },
-}
-
-/// Статус последнего запроса разрешения: не равнозначен изменению режима Windows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResizeStatus {
-    Requested(u16, u16),
-    Rejected(u16, u16),
-    Applied(u16, u16),
 }
 
 /// Счётчики успешных записей в сокет, без хранения содержимого ввода.
@@ -112,7 +99,7 @@ pub struct Viewer {
     events: Arc<Mutex<Option<Event>>>,
     /// Число RFB обновлений с изменившимися прямоугольниками.
     received_frames: Arc<AtomicU64>,
-    resize_status: Arc<Mutex<Option<ResizeStatus>>>,
+
     /// Сервер подтвердил поддержку QEMU extended keyboard -258.
     extended_keyboard: Arc<std::sync::atomic::AtomicBool>,
     input: Sender<Input>,
@@ -147,8 +134,6 @@ impl Viewer {
         let producer = Arc::clone(&events);
         let received_frames = Arc::new(AtomicU64::new(0));
         let received_counter = Arc::clone(&received_frames);
-        let resize_status = Arc::new(Mutex::new(None));
-        let reader_resize_status = Arc::clone(&resize_status);
         let extended_keyboard = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reader_extended_keyboard = Arc::clone(&extended_keyboard);
         let input_writer = Arc::clone(&writer);
@@ -164,7 +149,6 @@ impl Viewer {
                 &writer,
                 &producer,
                 &received_counter,
-                &reader_resize_status,
                 &reader_extended_keyboard,
                 width,
                 height,
@@ -175,7 +159,6 @@ impl Viewer {
         Ok(Self {
             events,
             received_frames,
-            resize_status,
             extended_keyboard,
             input: input_tx,
             keyboard_writes,
@@ -202,25 +185,6 @@ impl Viewer {
             self.keyboard_writes.up.load(Ordering::Relaxed),
             self.keyboard_writes.errors.load(Ordering::Relaxed),
         )
-    }
-
-    /// Возвращает текущее состояние согласования размера гостевого экрана.
-    pub fn resize_status(&self) -> Option<ResizeStatus> {
-        *self.resize_status.lock().ok()?
-    }
-
-    /// Запрашивает размер у RFB-сервера; только гость вправе применить режим.
-    pub fn request_resize(&self, width: u16, height: u16) -> bool {
-        if check_dimensions(width, height).is_err() {
-            return false;
-        }
-        if self.input.send(Input::Resize { width, height }).is_err() {
-            return false;
-        }
-        if let Ok(mut status) = self.resize_status.lock() {
-            *status = Some(ResizeStatus::Requested(width, height));
-        }
-        true
     }
 
     /// Отправляет физическое скан-кодовое нажатие, когда QEMU подтвердил
@@ -256,7 +220,7 @@ impl Viewer {
                     self.keyboard_writes.errors.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            Input::Button { .. } | Input::Resize { .. } => {
+            Input::Button { .. } => {
                 let _ = self.input.send(input);
             }
         }
@@ -372,7 +336,6 @@ fn read_frames_with_size(
     writer: &Mutex<UnixStream>,
     events: &Mutex<Option<Event>>,
     received_frames: &AtomicU64,
-    resize_status: &Mutex<Option<ResizeStatus>>,
     extended_keyboard: &std::sync::atomic::AtomicBool,
     mut width: u16,
     mut height: u16,
@@ -416,7 +379,6 @@ fn read_frames_with_size(
                             bgra = vec![0; usize::from(width) * usize::from(height) * 4];
                             changed = true;
                         }
-                        update_resize_status(resize_status, width, height, false);
                         continue;
                     }
                     if encoding == -308 {
@@ -438,9 +400,6 @@ fn read_frames_with_size(
                                 bgra = vec![0; usize::from(width) * usize::from(height) * 4];
                                 changed = true;
                             }
-                            update_resize_status(resize_status, width, height, false);
-                        } else if x == 1 && y != 0 {
-                            update_resize_status(resize_status, width, height, true);
                         }
                         continue;
                     }
@@ -503,24 +462,6 @@ fn read_frames_with_size(
                 stream.read_exact(&mut discard)?;
             }
             _ => return Err(protocol_error("неизвестный ответ RFB сервера")),
-        }
-    }
-}
-
-/// Отмечает подтверждённое изменение размера или отказ сервера.
-fn update_resize_status(
-    slot: &Mutex<Option<ResizeStatus>>,
-    width: u16,
-    height: u16,
-    rejected: bool,
-) {
-    if let Ok(mut status) = slot.lock() {
-        if let Some(ResizeStatus::Requested(request_width, request_height)) = *status {
-            if rejected {
-                *status = Some(ResizeStatus::Rejected(request_width, request_height));
-            } else if (width, height) == (request_width, request_height) {
-                *status = Some(ResizeStatus::Applied(width, height));
-            }
         }
     }
 }
@@ -604,18 +545,6 @@ fn encode_input(input: Input) -> Vec<u8> {
             packet.extend(u16::from(down).to_be_bytes());
             packet.extend(keysym.to_be_bytes());
             packet.extend(scancode.to_be_bytes());
-            packet
-        }
-        Input::Resize { width, height } => {
-            // Client SetDesktopSize (251), один монитор id 0, origin 0,0.
-            let mut packet = vec![251, 0];
-            packet.extend(width.to_be_bytes());
-            packet.extend(height.to_be_bytes());
-            packet.extend([1, 0]); // screens=1, padding
-            packet.extend([0; 8]); // screen id, x/y
-            packet.extend(width.to_be_bytes());
-            packet.extend(height.to_be_bytes());
-            packet.extend([0; 4]); // flags
             packet
         }
     }
@@ -749,40 +678,6 @@ mod tests {
             y: 0,
         });
         assert_eq!(horizontal_press, [5, 64, 0, 0, 0, 0]);
-    }
-
-    #[test]
-    fn builds_extended_desktop_resize_request() {
-        assert_eq!(
-            encode_input(Input::Resize {
-                width: 1280,
-                height: 800
-            }),
-            [
-                251, 0, 5, 0, 3, 32, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 3, 32, 0, 0, 0, 0
-            ]
-        );
-    }
-
-    #[test]
-    fn tracks_resize_confirmation_and_rejection() {
-        let slot = Mutex::new(Some(ResizeStatus::Requested(1200, 800)));
-        update_resize_status(&slot, 1280, 800, false);
-        assert_eq!(
-            *slot.lock().unwrap(),
-            Some(ResizeStatus::Requested(1200, 800))
-        );
-        update_resize_status(&slot, 1200, 800, false);
-        assert_eq!(
-            *slot.lock().unwrap(),
-            Some(ResizeStatus::Applied(1200, 800))
-        );
-        *slot.lock().unwrap() = Some(ResizeStatus::Requested(1600, 900));
-        update_resize_status(&slot, 1280, 800, true);
-        assert_eq!(
-            *slot.lock().unwrap(),
-            Some(ResizeStatus::Rejected(1600, 900))
-        );
     }
 
     #[test]
