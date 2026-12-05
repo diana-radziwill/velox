@@ -344,7 +344,10 @@ impl NativeViewer {
             self.transport.send(Input::Key { keysym, down: true });
         }
         for &keysym in keys.iter().rev() {
-            self.transport.send(Input::Key { keysym, down: false });
+            self.transport.send(Input::Key {
+                keysym,
+                down: false,
+            });
         }
     }
 
@@ -660,7 +663,10 @@ impl Render for NativeViewer {
         self.viewport = viewport;
         let image = self.image.clone();
         let title = self.title.clone();
-        let status = format!("колесо {}/{} · {}", self.wheel_events, self.wheel_ticks, self.status);
+        let status = format!(
+            "колесо {}/{} · {}",
+            self.wheel_events, self.wheel_ticks, self.status
+        );
         let guest_hovered = self.guest_hovered;
         div()
             .size_full()
@@ -792,7 +798,7 @@ impl Render for NativeViewer {
                             .child("Alt+Tab")
                             .on_click(cx.listener(|viewer, _, _, _| {
                                 viewer.send_shortcut(&[0xffe9, 0xff09]);
-                            }))
+                            })),
                     )
                     .child(
                         div()
@@ -804,7 +810,7 @@ impl Render for NativeViewer {
                             .child("Win+Tab")
                             .on_click(cx.listener(|viewer, _, _, _| {
                                 viewer.send_shortcut(&[0xffeb, 0xff09]);
-                            }))
+                            })),
                     )
                     .child(
                         div()
@@ -816,7 +822,7 @@ impl Render for NativeViewer {
                             .child("Ctrl+Alt+Del")
                             .on_click(cx.listener(|viewer, _, _, _| {
                                 viewer.send_shortcut(&[0xffe3, 0xffe9, 0xffff]);
-                            }))
+                            })),
                     ),
             )
     }
@@ -999,10 +1005,19 @@ mod tests {
             modifiers: Modifiers::shift(),
         };
         let events = keyboard_events(&mut current, &stroke, true);
-        assert!(matches!(events.as_slice(), [
-            Input::Key { keysym: 0xffe1, down: true },
-            Input::Key { keysym: 0x32, down: true },
-        ]));
+        assert!(matches!(
+            events.as_slice(),
+            [
+                Input::Key {
+                    keysym: 0xffe1,
+                    down: true
+                },
+                Input::Key {
+                    keysym: 0x32,
+                    down: true
+                },
+            ]
+        ));
     }
 
     #[test]
