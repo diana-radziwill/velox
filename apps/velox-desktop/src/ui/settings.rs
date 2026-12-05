@@ -109,6 +109,12 @@ impl Desktop {
                 )
             })
             .child(
+                section("Integration")
+                    .child(detail("guest agent", vm.guest_status.clone()))
+                    .child(detail("session agent", vm.session_status.clone()))
+                    .child(div().text_color(rgb(MUTED)).child("Clipboard / Display / Layout: not available yet")),
+            )
+            .child(
                 section("CPU / RAM")
                     .child(detail("vCPU", vm.vcpus.to_string()))
                     .child(detail("RAM", format!("{} MiB", vm.memory_mib)))
@@ -393,6 +399,7 @@ impl Desktop {
             enabled && crate::vm_state::allows("vm-viewer", &vm.state) && self.embedded.is_none();
         section("Diagnostics")
             .child(detail("guest agent", vm.guest_status.clone()))
+            .child(detail("session agent", vm.session_status.clone()))
             .when_some(vm.status_error.clone(), |p, error| {
                 p.child(detail("QMP error", error))
             })

@@ -45,6 +45,7 @@ pub struct Machine {
     /// Причина недоступности QMP, если статус не удалось запросить.
     pub status_error: Option<String>,
     pub guest_status: String,
+    pub session_status: String,
     pub media: Option<MediaPaths>,
     pub tpm2_enabled: bool,
     pub secure_boot_enabled: bool,
@@ -329,6 +330,7 @@ pub fn list() -> Result<Vec<Machine>, String> {
             state: "unknown".into(),
             status_error: None,
             guest_status: "offline".into(),
+            session_status: "offline".into(),
             tpm2_enabled: record["tpm2_enabled"].as_bool().unwrap_or(false),
             secure_boot_enabled: record["secure_boot_enabled"].as_bool().unwrap_or(false),
             hardware_identity: record.get("hardware_identity").and_then(|value| {
@@ -368,10 +370,10 @@ pub fn list() -> Result<Vec<Machine>, String> {
             }
         }
         if machine.state != "stopped" {
-            machine.guest_status = request("vm-guest-status", Some(&machine.id))
+            let (guest_status, session_status) = request("vm-guest-status", Some(&machine.id))
                 .map(|value| {
                     let guest = &value["guest"];
-                    if guest["status"] == "connected" {
+                    let guest_status = if guest["status"] == "connected" {
                         format!(
                             "connected · v{} · RTT {} ms",
                             guest["agent_version"].as_str().unwrap_or("?"),
@@ -379,9 +381,17 @@ pub fn list() -> Result<Vec<Machine>, String> {
                         )
                     } else {
                         guest["status"].as_str().unwrap_or("unknown").to_owned()
-                    }
+                    };
+                    let session_status = match guest["session_agent"].as_str() {
+                        Some("connected") => format!("connected · session {}", guest["session_id"].as_u64().unwrap_or(0)),
+                        Some(status) => status.to_owned(),
+                        None => "unsupported / offline".into(),
+                    };
+                    (guest_status, session_status)
                 })
-                .unwrap_or_else(|_| "unavailable".into());
+                .unwrap_or_else(|_| ("unavailable".into(), "unavailable".into()));
+            machine.guest_status = guest_status;
+            machine.session_status = session_status;
         }
     }
     Ok(machines)

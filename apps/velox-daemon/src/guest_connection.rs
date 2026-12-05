@@ -10,7 +10,7 @@ use std::sync::{
 };
 use std::thread;
 use std::time::{Duration, Instant};
-use velox_protocol::{Frame, Message, VERSION, read_frame, write_frame};
+use velox_protocol::{Frame, Message, SESSION_EXTENSION, SessionStatus, VERSION, read_frame, write_frame};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 const INTERVAL: Duration = Duration::from_secs(2);
@@ -22,6 +22,7 @@ enum Status {
     Connected {
         agent_version: String,
         rtt_ms: u64,
+        session: Option<SessionStatus>,
     },
 }
 
@@ -57,11 +58,22 @@ impl GuestConnection {
             Status::Connected {
                 agent_version,
                 rtt_ms,
+                session,
             } => json!({
                 "status": "connected",
                 "protocol": VERSION,
                 "agent_version": agent_version,
-                "rtt_ms": rtt_ms
+                "rtt_ms": rtt_ms,
+                "session_agent": match session {
+                    None => "unsupported",
+                    Some(SessionStatus::Unavailable) => "unavailable",
+                    Some(SessionStatus::Waiting) => "waiting",
+                    Some(SessionStatus::Connected(_)) => "connected",
+                },
+                "session_id": match session {
+                    Some(SessionStatus::Connected(id)) => Some(*id),
+                    _ => None,
+                }
             }),
         }
     }
@@ -142,20 +154,32 @@ fn run_session(
     let Message::HelloAck { agent_version } = exchange(stream, stop, 1, Message::Hello)? else {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "VGP HelloAck"));
     };
+    let supports_session = agent_version.ends_with(SESSION_EXTENSION);
     let mut id = 2_u32;
     while !stop.load(Ordering::Acquire) {
         let started = Instant::now();
         if exchange(stream, stop, id, Message::Ping)? != Message::Pong {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "VGP Pong"));
         }
+        let rtt_ms = started.elapsed().as_millis() as u64;
+        id = id.checked_add(1).unwrap_or(2);
+        let session = if supports_session {
+            let Message::SessionStatusAck(value) = exchange(stream, stop, id, Message::SessionStatus)? else {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "VGP SessionStatusAck"));
+            };
+            id = id.checked_add(1).unwrap_or(2);
+            Some(value)
+        } else {
+            None
+        };
         set_status(
             status,
             Status::Connected {
                 agent_version: agent_version.clone(),
-                rtt_ms: started.elapsed().as_millis() as u64,
+                rtt_ms,
+                session,
             },
         );
-        id = id.checked_add(1).unwrap_or(2);
         wait(stop, INTERVAL);
     }
     Ok(())

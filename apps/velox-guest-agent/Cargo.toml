@@ -1,5 +1,6 @@
 [package]
 name = "velox-guest-agent"
+default-run = "velox-guest-agent"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +11,7 @@ velox-protocol = { path = "../../crates/velox-protocol" }
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "=0.8.1"
+velox-winipc = { path = "../../crates/velox-winipc" }
 
 [lints]
 workspace = true

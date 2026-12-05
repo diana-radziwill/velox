@@ -8,6 +8,16 @@ pub const PORT_NAME: &str = "org.velox.guest_agent.0";
 pub const HEADER_SIZE: usize = 20;
 pub const MAX_PAYLOAD: usize = 64;
 const MAGIC: [u8; 4] = *b"VGP1";
+/// Явный маркер расширения в совместимом HelloAck.
+pub const SESSION_EXTENSION: &str = "+session1";
+
+/// Состояние локального канала; не означает разблокированный рабочий стол.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionStatus {
+    Unavailable,
+    Waiting,
+    Connected(u32),
+}
 
 /// Сообщения первой версии. Новые возможности требуют явного согласования.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +26,8 @@ pub enum Message {
     HelloAck { agent_version: String },
     Ping,
     Pong,
+    SessionStatus,
+    SessionStatusAck(SessionStatus),
 }
 
 /// Запрос и ответ используют одинаковый ненулевой идентификатор.
@@ -44,6 +56,7 @@ fn valid_version(version: &str) -> bool {
 /// # Errors
 /// Ошибка ввода-вывода или недопустимое сообщение.
 pub fn write_frame(writer: &mut impl Write, frame: &Frame) -> io::Result<()> {
+    let mut session_body = [0_u8; 5];
     let (kind, body): (u32, &[u8]) = match &frame.message {
         Message::Hello => (1, &[]),
         Message::HelloAck { agent_version } if valid_version(agent_version) => {
@@ -52,6 +65,19 @@ pub fn write_frame(writer: &mut impl Write, frame: &Frame) -> io::Result<()> {
         Message::HelloAck { .. } => return Err(invalid()),
         Message::Ping => (3, &[]),
         Message::Pong => (4, &[]),
+        Message::SessionStatus => (5, &[]),
+        Message::SessionStatusAck(status) => {
+            match status {
+                SessionStatus::Unavailable => {}
+                SessionStatus::Waiting => session_body[0] = 1,
+                SessionStatus::Connected(id) if *id != 0 && *id != u32::MAX => {
+                    session_body[0] = 2;
+                    session_body[1..].copy_from_slice(&id.to_be_bytes());
+                }
+                SessionStatus::Connected(_) => return Err(invalid()),
+            }
+            (6, &session_body)
+        }
     };
     if frame.request_id == 0 {
         return Err(invalid());
@@ -84,7 +110,7 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
         || flags != 0
         || request_id == 0
         || length > MAX_PAYLOAD
-        || !matches!((kind, length), (1 | 3 | 4, 0) | (2, 1..=MAX_PAYLOAD))
+        || !matches!((kind, length), (1 | 3 | 4 | 5, 0) | (2, 1..=MAX_PAYLOAD) | (6, 5))
     {
         return Err(invalid());
     }
@@ -103,6 +129,16 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
         }
         3 => Message::Ping,
         4 => Message::Pong,
+        5 => Message::SessionStatus,
+        6 => {
+            let id = u32::from_be_bytes([body[1], body[2], body[3], body[4]]);
+            Message::SessionStatusAck(match (body[0], id) {
+                (0, 0) => SessionStatus::Unavailable,
+                (1, 0) => SessionStatus::Waiting,
+                (2, 1..=0xffff_fffe) => SessionStatus::Connected(id),
+                _ => return Err(invalid()),
+            })
+        }
         _ => return Err(invalid()),
     };
     Ok(Frame {
@@ -114,6 +150,28 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_extension_roundtrip_and_validation() {
+        for message in [
+            Message::SessionStatus,
+            Message::SessionStatusAck(SessionStatus::Unavailable),
+            Message::SessionStatusAck(SessionStatus::Waiting),
+            Message::SessionStatusAck(SessionStatus::Connected(4)),
+        ] {
+            let frame = Frame { request_id: 7, message };
+            let mut bytes = Vec::new();
+            write_frame(&mut bytes, &frame).unwrap();
+            assert_eq!(read_frame(&mut bytes.as_slice()).unwrap(), frame);
+        }
+        for id in [0, u32::MAX] {
+            let frame = Frame {
+                request_id: 7,
+                message: Message::SessionStatusAck(SessionStatus::Connected(id)),
+            };
+            assert!(write_frame(&mut Vec::new(), &frame).is_err());
+        }
+    }
 
     #[test]
     fn golden_header_and_roundtrip() {

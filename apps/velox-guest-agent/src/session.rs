@@ -1,10 +1,10 @@
 //! Обработка только согласованных управляющих сообщений VGP.
 
 use std::io::{self, Read, Write};
-use velox_protocol::{Frame, Message, read_frame, write_frame};
+use velox_protocol::{Frame, Message, SESSION_EXTENSION, SessionStatus, read_frame, write_frame};
 
 /// Отвечает на Hello/Ping; новое Hello начинает новую логическую сессию.
-pub fn serve(port: &mut (impl Read + Write), mut on_handshake: impl FnMut()) -> io::Result<()> {
+pub fn serve(port: &mut (impl Read + Write), mut on_handshake: impl FnMut(), session_status: impl Fn() -> SessionStatus) -> io::Result<()> {
     let mut connected = false;
     loop {
         let frame = read_frame(port)?;
@@ -12,10 +12,11 @@ pub fn serve(port: &mut (impl Read + Write), mut on_handshake: impl FnMut()) -> 
             Message::Hello => {
                 connected = true;
                 Message::HelloAck {
-                    agent_version: env!("CARGO_PKG_VERSION").into(),
+                    agent_version: format!("{}{}", env!("CARGO_PKG_VERSION"), SESSION_EXTENSION),
                 }
             }
             Message::Ping if connected => Message::Pong,
+            Message::SessionStatus if connected => Message::SessionStatusAck(session_status()),
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -66,7 +67,7 @@ mod tests {
     #[test]
     fn handshake_and_ping_echo_request_ids() {
         let mut input = Vec::new();
-        for (request_id, message) in [(1, Message::Hello), (2, Message::Ping)] {
+        for (request_id, message) in [(1, Message::Hello), (2, Message::Ping), (3, Message::SessionStatus)] {
             write_frame(
                 &mut input,
                 &Frame {
@@ -81,7 +82,7 @@ mod tests {
             output: Vec::new(),
         };
         assert_eq!(
-            serve(&mut port, || {}).unwrap_err().kind(),
+            serve(&mut port, || {}, || SessionStatus::Waiting).unwrap_err().kind(),
             io::ErrorKind::UnexpectedEof
         );
         let mut output = port.output.as_slice();
@@ -90,7 +91,7 @@ mod tests {
             Frame {
                 request_id: 1,
                 message: Message::HelloAck {
-                    agent_version: env!("CARGO_PKG_VERSION").into(),
+                    agent_version: format!("{}{}", env!("CARGO_PKG_VERSION"), SESSION_EXTENSION),
                 },
             }
         );
@@ -101,6 +102,10 @@ mod tests {
                 message: Message::Pong,
             }
         );
+        assert_eq!(read_frame(&mut output).unwrap(), Frame {
+            request_id: 3,
+            message: Message::SessionStatusAck(SessionStatus::Waiting),
+        });
         assert!(output.is_empty());
     }
 
@@ -120,7 +125,7 @@ mod tests {
             output: Vec::new(),
         };
         assert_eq!(
-            serve(&mut port, || {}).unwrap_err().kind(),
+            serve(&mut port, || {}, || SessionStatus::Waiting).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
         assert!(port.output.is_empty());

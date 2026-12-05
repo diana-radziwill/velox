@@ -66,12 +66,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: velox-guest-agent-windows-x64
-          path: target/x86_64-pc-windows-gnu/release/velox-guest-agent.exe
+          path: |
+            target/x86_64-pc-windows-gnu/release/velox-guest-agent.exe
+            target/x86_64-pc-windows-gnu/release/velox-session-agent.exe
           if-no-files-found: error
       - name: Create read-only Guest Tools ISO
         run: |
           mkdir -p guest-tools
-          cp target/x86_64-pc-windows-gnu/release/velox-guest-agent.exe guest-tools/
+          cp target/x86_64-pc-windows-gnu/release/{velox-guest-agent,velox-session-agent}.exe guest-tools/
           cp apps/velox-guest-agent/{guest-tools.ps1,diagnostics.ps1,Install.cmd,Diagnostics.cmd} guest-tools/
           xorriso -as mkisofs -J -R -V VELOX_TOOLS -o velox-guest-tools.iso guest-tools
       - uses: actions/upload-artifact@v4

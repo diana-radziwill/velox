@@ -23,6 +23,7 @@ fn report(worker: bool, message: &str) {
 
 /// Поддерживает VGP-соединение и повторяет открытие порта после сбоя.
 pub fn run(worker: bool) -> ! {
+    let monitor = worker.then(velox_winipc::Monitor::start);
     report(worker, "Opening VirtIO port");
     loop {
         match OpenOptions::new().read(true).write(true).open(DEVICE) {
@@ -30,6 +31,13 @@ pub fn run(worker: bool) -> ! {
                 report(worker, "VirtIO port opened; waiting for host handshake");
                 if let Err(error) = crate::session::serve(&mut port, || {
                     report(worker, "VGP handshake completed");
+                }, || {
+                    use velox_protocol::SessionStatus;
+                    match monitor.as_ref().and_then(velox_winipc::Monitor::snapshot) {
+                        None => SessionStatus::Unavailable,
+                        Some(None) => SessionStatus::Waiting,
+                        Some(Some(id)) => SessionStatus::Connected(id),
+                    }
                 }) {
                     report(worker, &format!("VGP connection closed: {error}"));
                 }

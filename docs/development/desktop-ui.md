@@ -100,3 +100,10 @@ CI не подтверждает внешний вид и фактическую
 RFB и ошибок очереди/записи. Это не ACK Windows. Счётчики не содержат
 скан-коды, символы или PIN. Для локализации отказа сравнить с резервным
 SPICE Viewer на той же запущенной ВМ, закрыв встроенный Viewer.
+
+### Guest Integration
+
+Overview и Diagnostics показывают Session Agent отдельно от Guest Service.
+Settings содержит read-only группу Integration; настройки Clipboard, Display и
+Layout пока отсутствуют. Статус connected означает недавний heartbeat из
+консольной сессии, а не разблокированный рабочий стол.

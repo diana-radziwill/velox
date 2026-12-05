@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Continue'
 Write-Host '=== VELOX GUEST DIAGNOSTICS ==='
 Get-CimInstance Win32_Service -Filter "Name='VeloxGuestAgent'" |
     Format-List Name, State, StartName, ProcessId, ExitCode
-Get-CimInstance Win32_Process -Filter "Name='velox-guest-agent.exe'" |
+Get-CimInstance Win32_Process -Filter "Name='velox-guest-agent.exe' OR Name='velox-session-agent.exe'" |
     Format-Table ProcessId, ParentProcessId, SessionId, CommandLine -AutoSize -Wrap
 $path = Join-Path $env:ProgramFiles 'Velox Guest Tools\worker-status.txt'
 Write-Host '=== LAST VGP WORKER STATUS ==='
@@ -13,6 +13,8 @@ if (Test-Path -LiteralPath $path) {
 } else {
     Write-Host 'No status file. Install/update Guest Tools first, then check worker processes.'
 }
+Write-Host '=== SESSION AGENT AUTOSTART ==='
+Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name VeloxSessionAgent -ErrorAction SilentlyContinue | Select-Object VeloxSessionAgent
 Write-Host '=== VIRTIO SERIAL DRIVER ==='
 Get-CimInstance Win32_SystemDriver -Filter "Name='VirtioSerial'" |
     Format-List Name, State, Status

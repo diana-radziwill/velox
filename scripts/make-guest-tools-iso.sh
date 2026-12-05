@@ -19,6 +19,8 @@ trap 'rm -rf -- "$stage"' EXIT
 mkdir "$stage/files"
 unzip -p "$archive" velox-guest-agent.exe > "$stage/files/velox-guest-agent.exe"
 test -s "$stage/files/velox-guest-agent.exe"
+unzip -p "$archive" velox-session-agent.exe > "$stage/files/velox-session-agent.exe"
+test -s "$stage/files/velox-session-agent.exe"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cp "$script_dir/../apps/velox-guest-agent/"{guest-tools.ps1,diagnostics.ps1,Install.cmd,Diagnostics.cmd} "$stage/files/"
 if (( $# == 3 )); then

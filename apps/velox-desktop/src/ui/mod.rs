@@ -368,6 +368,7 @@ impl Desktop {
                 if vm.tpm2_enabled { "on" } else { "off" },
             ))
             .child(detail("guest agent", vm.guest_status.clone()))
+            .child(detail("session agent", vm.session_status.clone()))
             .when(self.iso_menu, |p| p.child(self.optical_menu(vm, cx)))
     }
 
