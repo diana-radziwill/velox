@@ -17,6 +17,11 @@ use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
 
 const MAX_PENDING: usize = 512;
 
+/// Native focus/pointer must match the Viewer surface before forwarding.
+fn input_allowed(requested: bool, focused: bool, pointer_inside: bool, failed: bool) -> bool {
+    requested && focused && pointer_inside && !failed
+}
+
 /// Собственный wl_keyboard на том же seat и том же клиентском соединении.
 pub(super) struct WaylandKeyboard {
     queue: EventQueue<State>,
@@ -38,6 +43,7 @@ struct State {
     focused: bool,
     inhibited: bool,
     failed: bool,
+    surface_lost: bool,
     pressed: PressedKeys,
     pending: Vec<(u32, bool)>,
     received_keys: u64,
@@ -88,6 +94,7 @@ impl WaylandKeyboard {
             focused: false,
             inhibited: false,
             failed: false,
+            surface_lost: false,
             pressed: PressedKeys::default(),
             pending: Vec::new(),
             received_keys: 0,
@@ -111,8 +118,12 @@ impl WaylandKeyboard {
         keyboard_enabled: bool,
         transport: &Viewer,
     ) {
+        let keyboard_enabled = keyboard_enabled && transport.extended_keyboard_enabled();
+        if self.state.requested == requested && self.state.keyboard_enabled == keyboard_enabled {
+            return;
+        }
         self.state.requested = requested;
-        self.state.keyboard_enabled = keyboard_enabled && transport.extended_keyboard_enabled();
+        self.state.keyboard_enabled = keyboard_enabled;
         self.state.refresh(&self.queue.handle());
         self.deliver(transport);
         self.deliver_side_mouse();
@@ -135,15 +146,16 @@ impl WaylandKeyboard {
     }
 
     /// Обрабатывает уже прочитанные GPUI события без блокирующего чтения.
-    pub(super) fn poll(&mut self, transport: &Viewer) {
+    pub(super) fn poll(&mut self, transport: &Viewer) -> bool {
         if self.queue.dispatch_pending(&mut self.state).is_err() {
             self.state.failed = true;
-            self.state.requested = false;
+            self.state.lose_surface();
         }
         self.state.refresh(&self.queue.handle());
         self.deliver(transport);
         self.deliver_side_mouse();
         let _ = self.connection.flush();
+        std::mem::take(&mut self.state.surface_lost)
     }
 
     /// Передаёт только физические события, без RFB keysym fallback.
@@ -213,12 +225,15 @@ impl WaylandKeyboard {
 }
 
 impl State {
+    /// Не позволяет повторно включить ввод из старого hover после native leave.
+    fn lose_surface(&mut self) {
+        self.requested = false;
+        self.surface_lost = true;
+    }
+
     /// Сбрасывает нажатые клавиши и отключает inhibitor при выходе из гостя.
     fn refresh(&mut self, qh: &QueueHandle<Self>) {
-        if !self.requested
-            || !self.focused
-            || !self.pointer_inside
-            || self.failed
+        if !input_allowed(self.requested, self.focused, self.pointer_inside, self.failed)
             || self.keyboard.is_none()
         {
             self.pending.extend(self.pressed.release());
@@ -257,6 +272,9 @@ impl State {
 
     /// Освобождает указатель при исчезновении seat или завершении окна.
     fn clear_pointer(&mut self) {
+        if self.pointer_inside {
+            self.lose_surface();
+        }
         self.pointer_inside = false;
         if let Some(pointer) = self.pointer.take()
             && pointer.version() >= 3
@@ -267,6 +285,9 @@ impl State {
 
     /// Освобождает состояние при исчезновении физической клавиатуры.
     fn clear_keyboard(&mut self) {
+        if self.focused {
+            self.lose_surface();
+        }
         self.focused = false;
         self.pending.extend(self.pressed.release());
         self.clear_inhibitor();
@@ -387,14 +408,23 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
         }
         match event {
             wl_pointer::Event::Enter { surface, .. } => {
-                state.pointer_inside = surface.id() == state.surface.id();
+                let inside = surface.id() == state.surface.id();
+                if state.pointer_inside && !inside {
+                    state.lose_surface();
+                }
+                state.pointer_inside = inside;
             }
-            wl_pointer::Event::Leave { .. } => state.pointer_inside = false,
+            wl_pointer::Event::Leave { .. } => {
+                if state.pointer_inside {
+                    state.lose_surface();
+                }
+                state.pointer_inside = false;
+            }
             wl_pointer::Event::Button {
                 button,
                 state: WEnum::Value(button_state),
                 ..
-            } if state.requested && state.focused && state.pointer_inside && !state.failed => {
+            } if input_allowed(state.requested, state.focused, state.pointer_inside, state.failed) => {
                 if let Some(button) = SideButton::from_evdev(button) {
                     let down = button_state == wl_pointer::ButtonState::Pressed;
                     let held = &mut state.side_held[button.index()];
@@ -429,14 +459,23 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
         }
         match event {
             wl_keyboard::Event::Enter { surface, .. } => {
-                state.focused = surface.id() == state.surface.id();
+                let focused = surface.id() == state.surface.id();
+                if state.focused && !focused {
+                    state.lose_surface();
+                }
+                state.focused = focused;
             }
-            wl_keyboard::Event::Leave { .. } => state.focused = false,
+            wl_keyboard::Event::Leave { .. } => {
+                if state.focused {
+                    state.lose_surface();
+                }
+                state.focused = false;
+            }
             wl_keyboard::Event::Key {
                 key,
                 state: WEnum::Value(key_state),
                 ..
-            } if state.requested && state.focused && state.pointer_inside && !state.failed => {
+            } if input_allowed(state.requested, state.focused, state.pointer_inside, state.failed) => {
                 state.received_keys = state.received_keys.saturating_add(1);
                 if !state.keyboard_enabled {
                     return;
@@ -481,5 +520,19 @@ impl Dispatch<inhibitor::ZwpKeyboardShortcutsInhibitorV1, ()> for State {
         if state.inhibitor.as_ref() == Some(proxy) {
             state.inhibited = matches!(event, inhibitor::Event::Active);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_requires_request_focus_and_pointer() {
+        assert!(input_allowed(true, true, true, false));
+        assert!(!input_allowed(false, true, true, false));
+        assert!(!input_allowed(true, false, true, false));
+        assert!(!input_allowed(true, true, false, false));
+        assert!(!input_allowed(true, true, true, true));
     }
 }

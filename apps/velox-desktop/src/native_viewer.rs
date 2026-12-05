@@ -175,8 +175,10 @@ impl NativeViewer {
                         if viewer.disconnected {
                             return;
                         }
-                        if let Some(raw) = &mut viewer.raw_keyboard {
-                            raw.poll(&viewer.transport);
+                        let surface_lost = viewer.raw_keyboard.as_mut()
+                            .is_some_and(|raw| raw.poll(&viewer.transport));
+                        if surface_lost {
+                            viewer.release_guest_input();
                         }
                         viewer.refresh_keyboard();
                         if let Some(event) = viewer.transport.poll() {
@@ -306,12 +308,14 @@ impl NativeViewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.guest_hovered && self.guest_position(x, y).is_none() {
-            self.release_guest_input();
+        let previously_hovered = self.guest_hovered;
+        self.update_hover(x, y);
+        if self.guest_hovered && window.is_window_active() && !self.focus.is_focused(window) {
+            self.focus.focus(window);
+        }
+        if previously_hovered != self.guest_hovered {
             self.refresh_keyboard();
             self.sync_capture_indicator(cx);
-        } else if self.guest_hovered && window.is_window_active() {
-            self.focus.focus(window);
         }
     }
 
@@ -408,7 +412,7 @@ impl NativeViewer {
     fn refresh_keyboard(&mut self) {
         if let Some(raw) = &mut self.raw_keyboard {
             let requested = self.guest_hovered && !self.disconnected;
-            let physical = !self.fallback_locked && raw.keyboard_ready();
+            let physical = !self.fallback_locked;
             raw.set_capture(requested, physical, &self.transport);
         }
     }
@@ -416,7 +420,11 @@ impl NativeViewer {
     /// Обычный GPUI ввод — только резерв, когда физический канал не готов.
     /// После первого резервного нажатия не смешиваем маршруты до выхода мыши.
     fn fallback_key(&mut self, stroke: &Keystroke, down: bool) {
-        if self.raw_keyboard.as_ref().is_some_and(WaylandKeyboard::keyboard_forwarding) {
+        if self
+            .raw_keyboard
+            .as_ref()
+            .is_some_and(WaylandKeyboard::keyboard_forwarding)
+        {
             return;
         }
         self.fallback_locked = true;
@@ -948,8 +956,12 @@ impl Render for NativeViewer {
         // GPUI нужен для резервного ввода и первичного наведения до готовности seat.
         let gpui_active = window.is_window_active() && window.is_window_hovered();
         let native_active = !self.fallback_locked
-            && self.raw_keyboard.as_ref().is_some_and(WaylandKeyboard::surface_active);
-        if !gpui_active && !native_active
+            && self
+                .raw_keyboard
+                .as_ref()
+                .is_some_and(WaylandKeyboard::surface_active);
+        if !gpui_active
+            && !native_active
             && (self.guest_hovered || !self.pressed_keys.is_empty() || self.buttons != 0)
         {
             self.release_guest_input();
@@ -1028,7 +1040,10 @@ impl Render for NativeViewer {
                 let previously_hovered = viewer.guest_hovered;
                 viewer.update_hover(f32::from(event.position.x), f32::from(event.position.y));
                 viewer.refresh_keyboard();
-                if viewer.guest_hovered && window.is_window_active() && !viewer.focus.is_focused(window) {
+                if viewer.guest_hovered
+                    && window.is_window_active()
+                    && !viewer.focus.is_focused(window)
+                {
                     viewer.focus.focus(window);
                 }
                 // Движения мыши уже отправляются в RFB отдельно; не
@@ -1097,7 +1112,10 @@ impl Render for NativeViewer {
                     .justify_center()
                     .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, window, _| {
                         viewer.pointer(f32::from(event.position.x), f32::from(event.position.y));
-                        if viewer.guest_hovered && window.is_window_active() && !viewer.focus.is_focused(window) {
+                        if viewer.guest_hovered
+                            && window.is_window_active()
+                            && !viewer.focus.is_focused(window)
+                        {
                             viewer.focus.focus(window);
                         }
                         viewer.refresh_keyboard();
