@@ -2,7 +2,8 @@
 
 use std::io::{self, Read, Write};
 use velox_protocol::{
-    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, Message, SESSION_EXTENSION, SessionStatus,
+    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, LAYOUT_EXTENSION, Message, SESSION_EXTENSION,
+    SessionStatus,
     read_frame, write_frame,
 };
 
@@ -15,6 +16,7 @@ pub fn serve(
     mut display: impl FnMut(
         Option<velox_protocol::display::DisplayRequest>,
     ) -> Option<velox_protocol::display::DisplayResult>,
+    layout: impl Fn() -> Option<velox_protocol::layout::LayoutSnapshot>,
 ) -> io::Result<()> {
     let mut connected = false;
     loop {
@@ -24,8 +26,9 @@ pub fn serve(
                 connected = true;
                 Message::HelloAck {
                     agent_version: format!(
-                        "{}{}{}{}",
+                        "{}{}{}{}{}",
                         env!("CARGO_PKG_VERSION"),
+                        LAYOUT_EXTENSION,
                         DISPLAY_EXTENSION,
                         CLIPBOARD_EXTENSION,
                         SESSION_EXTENSION
@@ -37,6 +40,7 @@ pub fn serve(
             Message::ClipboardSync(text) if connected => {
                 Message::ClipboardState(clipboard(Some(text)))
             }
+            Message::LayoutQuery if connected => Message::LayoutState(layout()),
             Message::DisplayExchange(request) if connected => {
                 Message::DisplayReply(display(request))
             }
@@ -98,6 +102,7 @@ mod tests {
             (1, Message::Hello),
             (2, Message::Ping),
             (3, Message::SessionStatus),
+            (4, Message::LayoutQuery),
         ] {
             write_frame(
                 &mut input,
@@ -118,7 +123,8 @@ mod tests {
                 || {},
                 || SessionStatus::Waiting,
                 |_| None,
-                |_| None
+                |_| None,
+                || None
             )
             .unwrap_err()
             .kind(),
@@ -131,8 +137,9 @@ mod tests {
                 request_id: 1,
                 message: Message::HelloAck {
                     agent_version: format!(
-                        "{}{}{}{}",
+                        "{}{}{}{}{}",
                         env!("CARGO_PKG_VERSION"),
+                        LAYOUT_EXTENSION,
                         DISPLAY_EXTENSION,
                         CLIPBOARD_EXTENSION,
                         SESSION_EXTENSION
@@ -152,6 +159,13 @@ mod tests {
             Frame {
                 request_id: 3,
                 message: Message::SessionStatusAck(SessionStatus::Waiting),
+            }
+        );
+        assert_eq!(
+            read_frame(&mut output).unwrap(),
+            Frame {
+                request_id: 4,
+                message: Message::LayoutState(None),
             }
         );
         assert!(output.is_empty());
@@ -178,7 +192,8 @@ mod tests {
                 || {},
                 || SessionStatus::Waiting,
                 |_| None,
-                |_| None
+                |_| None,
+                || None
             )
             .unwrap_err()
             .kind(),

@@ -14,10 +14,13 @@ const MAGIC: [u8; 4] = *b"VGP1";
 pub const SESSION_EXTENSION: &str = "+session1";
 pub const CLIPBOARD_EXTENSION: &str = "+clip1";
 pub const DISPLAY_EXTENSION: &str = "+display1";
+pub const LAYOUT_EXTENSION: &str = "+layout1";
 
 pub mod clipboard;
 pub mod display;
+pub mod layout;
 use display::{DisplayRequest, DisplayResult};
+use layout::{LayoutSnapshot, MAX_LAYOUT_BYTES};
 
 /// Состояние локального канала; не означает разблокированный рабочий стол.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +44,8 @@ pub enum Message {
     ClipboardOff,
     DisplayExchange(Option<DisplayRequest>),
     DisplayReply(Option<DisplayResult>),
+    LayoutQuery,
+    LayoutState(Option<LayoutSnapshot>),
 }
 
 /// Запрос и ответ используют одинаковый ненулевой идентификатор.
@@ -72,6 +77,7 @@ pub fn write_frame(writer: &mut impl Write, frame: &Frame) -> io::Result<()> {
     let mut session_body = [0_u8; 5];
     let mut clip_body = Vec::new();
     let mut display_body = [0_u8; 9];
+    let mut layout_body = Vec::new();
     let (kind, body): (u32, &[u8]) = match &frame.message {
         Message::Hello => (1, &[]),
         Message::HelloAck { agent_version } if valid_version(agent_version) => {
@@ -129,6 +135,12 @@ pub fn write_frame(writer: &mut impl Write, frame: &Frame) -> io::Result<()> {
             (11, &display_body)
         }
         Message::DisplayExchange(_) | Message::DisplayReply(_) => return Err(invalid()),
+        Message::LayoutQuery => (12, &[]),
+        Message::LayoutState(None) => (13, &[]),
+        Message::LayoutState(Some(value)) => {
+            layout_body = value.encode().ok_or_else(invalid)?;
+            (13, &layout_body)
+        }
     };
     if frame.request_id == 0 {
         return Err(invalid());
@@ -163,11 +175,12 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
         || length > MAX_PAYLOAD
         || !matches!(
             (kind, length),
-            (1 | 3 | 4 | 5 | 9, 0)
+            (1 | 3 | 4 | 5 | 9 | 12, 0)
                 | (2, 1..=MAX_VERSION)
                 | (6, 5)
                 | (7 | 8, 1..=MAX_PAYLOAD)
                 | (10 | 11, 0 | 9)
+                | (13, 0 | 16..=MAX_LAYOUT_BYTES)
         )
     {
         return Err(invalid());
@@ -216,6 +229,11 @@ pub fn read_frame(reader: &mut impl Read) -> io::Result<Frame> {
             }
         }
         9 => Message::ClipboardOff,
+        12 => Message::LayoutQuery,
+        13 if length == 0 => Message::LayoutState(None),
+        13 => Message::LayoutState(Some(
+            LayoutSnapshot::decode(&body[..length]).ok_or_else(invalid)?,
+        )),
         10 if length == 0 => Message::DisplayExchange(None),
         11 if length == 0 => Message::DisplayReply(None),
         10 | 11 => {

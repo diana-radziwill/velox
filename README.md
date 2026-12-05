@@ -322,3 +322,9 @@ BGRA-кадры через свой графический backend хоста.
 Viewer запоминает режим и Fixed preset отдельно для каждой ВМ в
 `$XDG_CONFIG_HOME/velox/viewer` (обычно `~/.config/velox/viewer`).
 Fixed открывает список пресетов, Dynamic использует debounce 350 мс.
+
+### Language Sync (исследовательский этап)
+
+Guest Tools с `+layout1` передают HKL активного окна и загруженных раскладок
+Windows. Проверка: `cargo run -p velox-cli -- vm-guest-status windows-1`.
+Двустороннее переключение и сопоставление XKB/KLID пока не реализованы.

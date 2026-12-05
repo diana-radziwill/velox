@@ -25,3 +25,7 @@ mod virtio_payload;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod virtio_display;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod layout;

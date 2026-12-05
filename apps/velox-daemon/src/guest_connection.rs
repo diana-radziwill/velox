@@ -13,8 +13,8 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 use velox_protocol::{
-    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, Message, SESSION_EXTENSION, SessionStatus,
-    VERSION, read_frame, write_frame,
+    CLIPBOARD_EXTENSION, DISPLAY_EXTENSION, Frame, LAYOUT_EXTENSION, Message, SESSION_EXTENSION,
+    SessionStatus, VERSION, layout::LayoutSnapshot, read_frame, write_frame,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -28,6 +28,7 @@ enum Status {
         agent_version: String,
         rtt_ms: u64,
         session: Option<SessionStatus>,
+        layout: Option<LayoutSnapshot>,
     },
 }
 
@@ -146,6 +147,7 @@ impl GuestConnection {
                 agent_version,
                 rtt_ms,
                 session,
+                layout,
             } => json!({
                 "status": "connected",
                 "protocol": VERSION,
@@ -157,6 +159,10 @@ impl GuestConnection {
                     Some(SessionStatus::Waiting) => "waiting",
                     Some(SessionStatus::Connected(_)) => "connected",
                 },
+                "layout": layout.as_ref().map(|value| json!({
+                    "active_hkl": format!("{:016X}", value.active),
+                    "loaded_hkl": value.loaded.iter().map(|id| format!("{id:016X}")).collect::<Vec<_>>(),
+                })),
                 "session_id": match session {
                     Some(SessionStatus::Connected(id)) => Some(*id),
                     _ => None,
@@ -246,6 +252,7 @@ fn run_session(
     let supports_session = agent_version.ends_with(SESSION_EXTENSION);
     let supports_clipboard = agent_version.contains(CLIPBOARD_EXTENSION);
     let supports_display = agent_version.contains(DISPLAY_EXTENSION);
+    let supports_layout = agent_version.contains(LAYOUT_EXTENSION);
     let mut previous_session = None;
     let mut id = 2_u32;
     while !stop.load(Ordering::Acquire) {
@@ -269,12 +276,23 @@ fn run_session(
         } else {
             None
         };
+        let layout = if supports_layout && matches!(session, Some(SessionStatus::Connected(_))) {
+            let Message::LayoutState(value) = exchange(stream, stop, id, Message::LayoutQuery)?
+            else {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "VGP layout reply"));
+            };
+            id = id.checked_add(1).unwrap_or(2);
+            value
+        } else {
+            None
+        };
         set_status(
             status,
             Status::Connected {
                 agent_version: agent_version.clone(),
                 rtt_ms,
                 session,
+                layout,
             },
         );
         if supports_clipboard {

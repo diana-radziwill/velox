@@ -16,6 +16,7 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Graphics_Gdi",
     "Win32_Devices_Display",
     "Wdk_Graphics_Direct3D",

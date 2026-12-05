@@ -13,6 +13,7 @@ use std::{
 use velox_protocol::{
     Frame, Message,
     display::{DisplayRequest, DisplayResult},
+    layout::LayoutSnapshot,
     read_frame, write_frame,
 };
 use windows_sys::Win32::{
@@ -40,6 +41,7 @@ const NAME: &str = r"\\.\pipe\Velox.SessionHeartbeat.v1";
 const HEARTBEAT: u8 = 1;
 const CLIPBOARD_HEARTBEAT: u8 = 2;
 const DISPLAY_HEARTBEAT: u8 = 3;
+const LAYOUT_HEARTBEAT: u8 = 4;
 const LEASE: Duration = Duration::from_secs(8);
 
 // SYSTEM владеет сервером. Клиенту доступны запись данных, атрибуты,
@@ -123,7 +125,14 @@ pub fn clipboard_heartbeat(
 ) -> io::Result<()> {
     let mut pipe = open_client(CLIENT_ACCESS)?;
     verify_owner(&pipe)?;
-    pipe.write_all(&[DISPLAY_HEARTBEAT])?;
+    pipe.write_all(&[LAYOUT_HEARTBEAT])?;
+    write_frame(
+        &mut pipe,
+        &Frame {
+            request_id: 3,
+            message: Message::LayoutState(crate::layout::snapshot()),
+        },
+    )?;
     let request = read_frame(&mut PipeReader::new(pipe.as_raw_handle()))?;
     let message = match request.message {
         Message::ClipboardSync(text) => Message::ClipboardState(handle(Some(text))),
@@ -223,6 +232,7 @@ struct State {
     to_host: Option<String>,
     display_pending: Option<(u32, Instant, DisplayRequest)>,
     display_result: Option<(u32, DisplayResult)>,
+    layout: Option<(u32, Instant, LayoutSnapshot)>,
 }
 
 /// Монитор с ограниченным состоянием; живёт в VGP worker, не в UI.
@@ -290,6 +300,17 @@ impl Monitor {
             .take()
             .filter(|(sid, _)| *sid == id)
             .map(|(_, value)| value)
+    }
+
+    /// Свежий снимок раскладок только от текущей консольной сессии.
+    pub fn layout(&self) -> Option<LayoutSnapshot> {
+        let id = self.snapshot().flatten()?;
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .layout
+            .as_ref()
+            .filter(|(session, at, _)| *session == id && at.elapsed() < LEASE)
+            .map(|(_, _, value)| value.clone())
     }
 
     /// None означает отказ сервера; Some(None) — ожидание интерактивного клиента.
@@ -428,9 +449,30 @@ impl Server {
         let mut reader = PipeReader::new(raw);
         let mut byte = [0];
         if reader.read_exact(&mut byte).is_err()
-            || !matches!(byte[0], HEARTBEAT | CLIPBOARD_HEARTBEAT | DISPLAY_HEARTBEAT)
+            || !matches!(
+                byte[0],
+                HEARTBEAT | CLIPBOARD_HEARTBEAT | DISPLAY_HEARTBEAT | LAYOUT_HEARTBEAT
+            )
         {
             report("Invalid or interrupted heartbeat");
+            return;
+        }
+        let layout = if byte[0] == LAYOUT_HEARTBEAT {
+            match read_frame(&mut reader) {
+                Ok(Frame {
+                    request_id: 3,
+                    message: Message::LayoutState(value),
+                }) => value,
+                _ => {
+                    report("Invalid layout heartbeat");
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        // SAFETY: сессия могла смениться во время чтения.
+        if unsafe { WTSGetActiveConsoleSessionId() } != session {
             return;
         }
         update(state, |s| {
@@ -440,8 +482,12 @@ impl Server {
                 s.display_result = None;
             }
             s.last = Some((session, Instant::now()));
+            s.layout = layout.map(|value| (session, Instant::now(), value));
         });
-        if matches!(byte[0], CLIPBOARD_HEARTBEAT | DISPLAY_HEARTBEAT) {
+        if matches!(
+            byte[0],
+            CLIPBOARD_HEARTBEAT | DISPLAY_HEARTBEAT | LAYOUT_HEARTBEAT
+        ) {
             let message = state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -476,7 +522,7 @@ impl Server {
                 }
             }
         }
-        if byte[0] == DISPLAY_HEARTBEAT {
+        if matches!(byte[0], DISPLAY_HEARTBEAT | LAYOUT_HEARTBEAT) {
             // SAFETY: функция не принимает указатели.
             let active = unsafe { WTSGetActiveConsoleSessionId() };
             let request = state

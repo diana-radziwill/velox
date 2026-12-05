@@ -199,3 +199,7 @@ Guest Agent Connectivity Foundation подтверждён на Windows 11 / Oma
 - [x] Произвольные разрешения 1094×654 и 1474×650 подтверждены пользователем на Windows 11 в Dynamic.
 - [ ] Выбор GPU в Settings, сохранение режима/preset, прямой выбор Fixed, debounce 350 мс — реализованы, проверить на Omarchy.
 - [ ] Ускорение гостевого DirectX и оптимизация видеотранспорта — отдельные этапы, не включены в VirtIO 2D.
+
+### Input Language Controller — первый этап
+- [ ] Read-only +layout1: HKL активного окна Windows и загруженные HKL через Session Agent, Named Pipe и VGP. Проверить на реальном госте.
+- [ ] Сопоставление постоянных Windows KLID / TIP с XKB layout + variant, получение пользовательского порядка, Hyprland backend и двустороннее переключение с защитой от циклов.
