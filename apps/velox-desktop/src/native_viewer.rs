@@ -23,6 +23,8 @@ use wayland_input::WaylandKeyboard;
 
 const VIEWPORT_MARGIN: f32 = 24.0;
 const HEADER_HEIGHT: f32 = 68.0;
+/// Заголовок встроенного Viewer: две строки диагностики с вертикальным запасом.
+const EMBEDDED_HEADER_HEIGHT: f32 = 44.0;
 const FOOTER_HEIGHT: f32 = 24.0;
 
 /// Подтверждённое состояние захвата, независимо от отображения и кадров.
@@ -943,7 +945,7 @@ impl Render for NativeViewer {
             f32::from(size.height),
         ));
         let (margin, header, footer) = if embedded {
-            (0.0, 26.0, 0.0)
+            (0.0, EMBEDDED_HEADER_HEIGHT, 0.0)
         } else {
             (VIEWPORT_MARGIN, HEADER_HEIGHT, FOOTER_HEIGHT)
         };
@@ -1206,14 +1208,16 @@ mod tests {
 
     #[test]
     fn embedded_viewport_reclaims_shortcut_panel_space() {
-        let viewport = Viewport::from_region(250.0, 94.0, 800.0, 562.0, 26.0);
-        assert_eq!((viewport.left, viewport.top), (250.0, 120.0));
-        assert_eq!((viewport.width, viewport.height), (800.0, 536.0));
+        let viewport = Viewport::from_region(250.0, 94.0, 800.0, 562.0, EMBEDDED_HEADER_HEIGHT);
+        assert_eq!((viewport.left, viewport.top), (250.0, 138.0));
+        assert_eq!((viewport.width, viewport.height), (800.0, 518.0));
+        assert_eq!(viewport.guest_position(650.0, 137.0, 800, 518), None);
+        assert_eq!(viewport.guest_position(650.0, 138.0, 800, 518), Some((400, 0)));
         assert_eq!(
-            viewport.guest_position(650.0, 655.0, 800, 536),
-            Some((400, 535))
+            viewport.guest_position(650.0, 655.0, 800, 518),
+            Some((400, 517))
         );
-        assert_eq!(viewport.guest_position(650.0, 656.0, 800, 536), None);
+        assert_eq!(viewport.guest_position(650.0, 656.0, 800, 518), None);
     }
 
     #[test]
