@@ -124,6 +124,8 @@ pub struct NativeViewer {
     wheel_remainder: (f32, f32),
     last_position: (u16, u16),
     viewport: Viewport,
+    /// Границы вложенной рабочей области; None для отдельного окна.
+    embedded_region: Option<(f32, f32, f32, f32)>,
     resize_changed_at: Instant,
     pending_resolution: Option<(u16, u16)>,
     last_requested_resolution: Option<(u16, u16)>,
@@ -138,12 +140,15 @@ pub struct NativeViewer {
 
 impl NativeViewer {
     /// Создаёт представление и настраивает опрос готовых кадров (без блокировки UI).
-    fn new(title: String, transport: Viewer, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(title: String, transport: Viewer, cx: &mut Context<Self>) -> Self {
         cx.spawn(async move |this, cx| {
             loop {
                 Timer::after(Duration::from_millis(16)).await;
                 if this
                     .update(cx, |viewer, cx| {
+                        if viewer.disconnected {
+                            return;
+                        }
                         if let Some(raw) = &mut viewer.raw_keyboard {
                             raw.poll(&viewer.transport);
                         }
@@ -240,6 +245,7 @@ impl NativeViewer {
             wheel_remainder: (0.0, 0.0),
             last_position: (0, 0),
             viewport: Viewport::from_window(1050.0, 750.0),
+            embedded_region: None,
             resize_changed_at: Instant::now(),
             pending_resolution: None,
             last_requested_resolution: None,
@@ -250,6 +256,34 @@ impl NativeViewer {
             last_delivery_ms: 0.0,
             last_copy_ms: 0.0,
             disconnected: false,
+        }
+    }
+
+    /// Устанавливает точную область вложенного Viewer в координатах окна.
+    pub(crate) fn set_region(&mut self, region: (f32, f32, f32, f32), cx: &mut Context<Self>) {
+        if self.embedded_region != Some(region) {
+            self.release_guest_input();
+            self.embedded_region = Some(region);
+            cx.notify();
+        }
+    }
+
+    /// Обрабатывает движение над всем главным окном, включая toolbar/sidebar.
+    pub(crate) fn parent_pointer(&mut self, x: f32, y: f32, window: &Window) {
+        self.update_hover(x, y);
+        self.refresh_keyboard(window);
+    }
+
+    /// Освобождает захват и GPU-ресурсы перед сменой рабочей области.
+    pub(crate) fn close_embedded(&mut self, window: &mut Window) {
+        self.release_guest_input();
+        self.raw_keyboard = None;
+        self.disconnected = true;
+        if let Some(image) = self.image.take() {
+            self.images_to_drop.push(image);
+        }
+        for image in self.images_to_drop.drain(..) {
+            let _ = window.drop_image(image);
         }
     }
 
@@ -850,9 +884,22 @@ impl Render for NativeViewer {
                 eprintln!("Velox Viewer: не удалось освободить GPU-кадр: {error}");
             }
         }
-        let bounds = window.bounds();
-        let viewport =
-            Viewport::from_window(f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let embedded = self.embedded_region.is_some();
+        let size = window.viewport_size();
+        let (left, top, width, height) = self.embedded_region.unwrap_or((
+            0.0, 0.0, f32::from(size.width), f32::from(size.height),
+        ));
+        let (margin, header, footer) = if embedded { (0.0, 26.0, 28.0) } else { (VIEWPORT_MARGIN, HEADER_HEIGHT, FOOTER_HEIGHT) };
+        let viewport = if embedded {
+            Viewport {
+                left,
+                top: top + header,
+                width: width.max(1.0),
+                height: (height - header - footer).max(1.0),
+            }
+        } else {
+            Viewport::from_window(width, height)
+        };
         if (viewport.width - self.viewport.width).abs() >= 2.0
             || (viewport.height - self.viewport.height).abs() >= 2.0
         {
@@ -885,7 +932,7 @@ impl Render for NativeViewer {
         let guest_hovered = self.guest_hovered;
         div()
             .size_full()
-            .bg(rgb(0x10141d))
+            .bg(rgb(0x181818))
             .flex()
             .flex_col()
             .track_focus(&self.focus)
@@ -927,8 +974,9 @@ impl Render for NativeViewer {
             }))
             .child(
                 div()
-                    .h(px(HEADER_HEIGHT))
-                    .p_4()
+                    .h(px(header))
+                    .flex_shrink_0()
+                    .px_2()
                     .flex()
                     .justify_between()
                     .items_center()
@@ -941,8 +989,9 @@ impl Render for NativeViewer {
             )
             .child(
                 div()
-                    .ml(px(VIEWPORT_MARGIN))
-                    .mt(px(VIEWPORT_MARGIN))
+                    .ml(px(margin))
+                    .mt(px(margin))
+                    .flex_shrink_0()
                     .w(px(viewport.width))
                     .h(px(viewport.height))
                     .bg(rgb(0x000000))
@@ -1003,12 +1052,15 @@ impl Render for NativeViewer {
             )
             .child(
                 div()
-                    .p_4()
+                    .h(px(footer))
+                    .flex_shrink_0()
+                    .px_2()
                     .text_sm()
                     .text_color(rgb(0x9aa9bd))
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
+                    .overflow_hidden()
                     .child(if guest_hovered {
                         "Windows: захват клавиш"
                     } else {

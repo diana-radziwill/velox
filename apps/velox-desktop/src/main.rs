@@ -11,24 +11,18 @@ mod ipc;
 mod native_viewer;
 mod rfb;
 mod vm_state;
+mod ui;
+
+use ui::Page;
 
 use file_picker::MediaField;
 use gpui::{
-    App, Application, Bounds, Context, IntoElement, Render, Timer, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, rgb, size,
+    App, Application, Bounds, Context, Entity, Timer, WindowBounds, WindowOptions, prelude::*, px,
+    size,
 };
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
-
-/// Палитра первой версии интерфейса.
-const BACKGROUND: u32 = 0x10141d;
-const SURFACE: u32 = 0x1b2230;
-const STROKE: u32 = 0x303b4e;
-const TEXT: u32 = 0xe9eff9;
-const MUTED: u32 = 0x9aa9bd;
-const ACCENT: u32 = 0x6da5ff;
-const DANGER: u32 = 0xc6535a;
 
 /// Открывает внешний Viewer в фоновом потоке.
 fn launch_viewer(id: &str) -> Result<(), String> {
@@ -47,6 +41,11 @@ fn launch_viewer(id: &str) -> Result<(), String> {
 /// Модель окна менеджера виртуальных машин.
 struct Desktop {
     machines: Vec<ipc::Machine>,
+    page: Page,
+    iso_menu: bool,
+    recent_iso: Vec<String>,
+    embedded: Option<(String, Entity<native_viewer::NativeViewer>)>,
+    auto_viewer: Option<String>,
     selected: Option<String>,
     message: String,
     /// Результат последней операции показывается отдельно от подключения.
@@ -87,6 +86,11 @@ impl Desktop {
     fn new(cx: &mut Context<Self>) -> Self {
         let desktop = Self {
             machines: Vec::new(),
+            page: Page::Overview,
+            iso_menu: false,
+            recent_iso: Vec::new(),
+            embedded: None,
+            auto_viewer: None,
             selected: None,
             message: "Подключение к Velox Daemon…".into(),
             security_result: None,
@@ -187,9 +191,8 @@ impl Desktop {
                         }) {
                             this.pending_force_stop = None;
                         }
-                        if this.pending_force_stop.is_none() {
-                            this.message =
-                                format!("Подключено к Velox Daemon · {} ВМ", machines.len());
+                        if this.message == "Подключение к Velox Daemon…" {
+                            this.message = "Подключено к Velox Daemon".into();
                         }
                         if let Some(selected) = this.selected.as_ref() {
                             if let Some(vm) = machines.iter().find(|vm| &vm.id == selected) {
@@ -203,6 +206,12 @@ impl Desktop {
                             }
                         }
                         this.machines = machines;
+                        if let Some(id) = this.auto_viewer.take()
+                            && this.selected.as_deref() == Some(id.as_str())
+                            && this.machines.iter().any(|vm| vm.id == id && vm_state::allows("vm-viewer", &vm.state))
+                        {
+                            this.open_embedded(cx);
+                        }
                     }
                     Err(error) => {
                         this.message = error;
@@ -241,6 +250,7 @@ impl Desktop {
         self.action_busy = true;
         self.active_operation = Some(format!("Выполняется {command}: {id}"));
         self.message = format!("Отправлена команда {command} для {id}…");
+        let requested_id = id.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move { ipc::request(command, Some(&id)) })
@@ -249,7 +259,13 @@ impl Desktop {
                 this.action_busy = false;
                 this.active_operation = None;
                 match result {
-                    Ok(_) => this.refresh(cx),
+                    Ok(_) => {
+                        if command == "vm-start" {
+                            this.auto_viewer = Some(requested_id);
+                        }
+                        this.message = format!("Команда {command} выполнена");
+                        this.refresh(cx);
+                    }
                     Err(error) => this.message = format!("Ошибка: {error}"),
                 }
                 cx.notify();
@@ -371,6 +387,52 @@ impl Desktop {
         .detach();
     }
 
+    /// Открывает RFB в рабочей области; отдельное окно остаётся резервом.
+    fn open_embedded(&mut self, cx: &mut Context<Self>) {
+        if self.action_busy {
+            return;
+        }
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        if !self.machines.iter().any(|vm| vm.id == id && vm_state::allows("vm-viewer", &vm.state)) {
+            return;
+        }
+        self.creating = false;
+        self.iso_menu = false;
+        self.page = Page::Viewer;
+        if self.embedded.as_ref().is_some_and(|(current, _)| current == &id) {
+            cx.notify();
+            return;
+        }
+        self.action_busy = true;
+        self.active_operation = Some("Подключение RFB".into());
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move {
+                let socket = ipc::native_viewer_socket(&id)?;
+                let viewer = rfb::Viewer::connect(Path::new(&socket))?;
+                Ok::<_, String>((id, viewer))
+            }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.action_busy = false;
+                this.active_operation = None;
+                match result {
+                    Ok((id, viewer)) if this.selected.as_deref() == Some(id.as_str()) && this.page == Page::Viewer => {
+                        let entity = cx.new(|cx| native_viewer::NativeViewer::new(id.clone(), viewer, cx));
+                        this.embedded = Some((id, entity));
+                        this.message = "Viewer подключён".into();
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        this.page = Page::Overview;
+                        this.message = format!("Ошибка RFB: {error}");
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     /// Создаёт новую Windows-конфигурацию, не создавая дисков и не запуская QEMU.
     fn create_configuration(&mut self, cx: &mut Context<Self>) {
         if self.action_busy || self.refreshing {
@@ -406,6 +468,7 @@ impl Desktop {
                     Ok(id) => {
                         this.selected = Some(id);
                         this.creating = false;
+                        this.page = Page::Settings;
                         this.message =
                             "Конфигурация создана. Следующий шаг — подготовить диск, ISO и UEFI."
                                 .into();
@@ -682,7 +745,7 @@ impl Desktop {
     }
 
     /// Меняет только съёмный CD/DVD; существующий диск и UEFI не сохраняются повторно.
-    fn change_iso(&mut self, eject: bool, cx: &mut Context<Self>) {
+    fn change_iso(&mut self, chosen: Option<String>, cx: &mut Context<Self>) {
         if self.action_busy || self.refreshing {
             return;
         }
@@ -693,20 +756,20 @@ impl Desktop {
         };
         let id = vm.id.clone();
         self.action_busy = true;
+        self.iso_menu = false;
         self.active_operation = Some("Изменение CD/DVD".into());
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let path = if eject {
-                        Some(String::new())
-                    } else {
-                        file_picker::pick(MediaField::Iso)?
+                    let path = match chosen {
+                        Some(path) => Some(path),
+                        None => file_picker::pick(MediaField::Iso)?,
                     };
                     if let Some(path) = path {
                         ipc::set_iso(&id, &path)?;
-                        Ok::<bool, String>(true)
+                        Ok::<Option<String>, String>(Some(path))
                     } else {
-                        Ok(false)
+                        Ok(None)
                     }
                 })
                 .await;
@@ -714,13 +777,18 @@ impl Desktop {
                 this.action_busy = false;
                 this.active_operation = None;
                 match result {
-                    Ok(true) => {
+                    Ok(Some(path)) => {
+                        if !path.is_empty() {
+                            this.recent_iso.retain(|old| old != &path);
+                            this.recent_iso.insert(0, path);
+                            this.recent_iso.truncate(12);
+                        }
                         this.editing_media = None;
                         this.preflight_report = None;
                         this.message = "CD/DVD изменён. UEFI и TPM сохранены.".into();
                         this.refresh(cx);
                     }
-                    Ok(false) => {}
+                    Ok(None) => {}
                     Err(error) => this.message = format!("Ошибка CD/DVD: {error}"),
                 }
                 cx.notify();
@@ -856,30 +924,6 @@ impl Desktop {
         }).detach();
     }
 
-    /// Создаёт кнопку выбора конкретного установочного носителя.
-    fn media_button(field: MediaField, active: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id(match field {
-                MediaField::Disk => "pick-disk",
-                MediaField::Iso => "pick-iso",
-                MediaField::OvmfCode => "pick-code",
-                MediaField::OvmfVars => "pick-vars",
-            })
-            .p_2()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(STROKE))
-            .child(field.label())
-            .when(active, |button| {
-                button
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pick_media(field, cx);
-                        cx.notify();
-                    }))
-            })
-    }
-
     /// Удаляет только выключенную конфигурацию после повторного нажатия.
     fn request_delete(&mut self, cx: &mut Context<Self>) {
         if self.action_busy || self.refreshing {
@@ -926,1005 +970,7 @@ impl Desktop {
         .detach();
     }
 
-    /// Создаёт интерактивную кнопку управления.
-    fn action_button(
-        label: &'static str,
-        command: &'static str,
-        enabled: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .id(command)
-            .px_4()
-            .py_2()
-            .rounded_md()
-            .bg(rgb(if enabled { SURFACE } else { BACKGROUND }))
-            .border_1()
-            .border_color(rgb(STROKE))
-            .text_color(rgb(if enabled { TEXT } else { MUTED }))
-            .child(label)
-            .when(enabled, |button| {
-                button
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x29354a)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.action(command, cx);
-                        cx.notify();
-                    }))
-            })
-    }
-}
 
-impl Render for Desktop {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let machines = self.machines.clone();
-        let selected = self.selected.clone();
-        let message = self.message.clone();
-        let preflight_report = self.preflight_report.clone();
-        let security_result = self.security_result.clone();
-        let pending_secure_boot = self.pending_secure_boot.clone();
-        let pending_hardware_enroll = self.pending_hardware_enroll.clone();
-        let pending_force_stop = self.pending_force_stop.clone();
-        let busy = self.action_busy;
-        let creating = self.creating;
-        let pending_delete = self.pending_delete.clone();
-        let vcpus = self.create_vcpus;
-        let memory_mib = self.create_memory_mib;
-        let editing = self.editing.clone();
-        let edit_vcpus = self.edit_vcpus;
-        let edit_memory_mib = self.edit_memory_mib;
-        let editing_media = self.editing_media.clone();
-        let media = self.media_draft.clone();
-        let storage_size_gib = self.storage_size_gib;
-        let operation = self.active_operation.clone();
-        let selected_state = self
-            .machines
-            .iter()
-            .find(|vm| Some(&vm.id) == selected.as_ref())
-            .map(|vm| vm.state.clone())
-            .unwrap_or_else(|| "unavailable".into());
-        let selected_vm = machines
-            .iter()
-            .find(|vm| Some(&vm.id) == selected.as_ref())
-            .cloned();
-        let has_media = selected_vm.as_ref().is_some_and(|vm| vm.media.is_some());
-        let firmware_locked = selected_vm
-            .as_ref()
-            .is_some_and(|vm| vm.secure_boot_enabled);
-
-        div()
-            .size_full()
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(TEXT))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .p_5()
-                    .border_b_1()
-                    .border_color(rgb(STROKE))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .child("Velox"),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(MUTED))
-                                    .child("Виртуальные машины · Linux / KVM"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("refresh")
-                            .px_4()
-                            .py_2()
-                            .rounded_md()
-                            .bg(rgb(ACCENT))
-                            .text_color(rgb(0x10141d))
-                            .cursor_pointer()
-                            .child("Обновить")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh(cx);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .flex()
-                    .gap_4()
-                    .p_5()
-                    .child(
-                        div()
-                            .id("vm-sidebar")
-                            .w(px(320.0))
-                            .min_h(px(0.))
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(div().text_color(rgb(MUTED)).child("МОИ МАШИНЫ"))
-                            .child(
-                                div()
-                                    .id("create-vm")
-                                    .p_3()
-                                    .rounded_md()
-                                    .bg(rgb(ACCENT))
-                                    .text_color(rgb(BACKGROUND))
-                                    .child(if creating {
-                                        "Отмена создания"
-                                    } else {
-                                        "+ Новая Windows 11"
-                                    })
-                                    .when(!busy, |button| {
-                                        button.cursor_pointer().on_click(cx.listener(
-                                            |this, _, _, cx| {
-                                                this.creating = !this.creating;
-                                                this.pending_delete = None;
-                                                cx.notify();
-                                            },
-                                        ))
-                                    }),
-                            )
-                            .when(creating, |panel| {
-                                panel.child(
-                                    div()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(rgb(STROKE))
-                                        .p_3()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .child("Конфигурация Windows 11")
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(rgb(MUTED))
-                                                .child(format!("vCPU: {vcpus}")),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .id("cpu-less")
-                                                        .p_2()
-                                                        .bg(rgb(SURFACE))
-                                                        .child("− CPU")
-                                                        .when(!busy && vcpus > 1, |b| {
-                                                            b.cursor_pointer().on_click(
-                                                                cx.listener(|this, _, _, cx| {
-                                                                    this.create_vcpus -= 1;
-                                                                    cx.notify();
-                                                                }),
-                                                            )
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id("cpu-more")
-                                                        .p_2()
-                                                        .bg(rgb(SURFACE))
-                                                        .child("+ CPU")
-                                                        .when(!busy && vcpus < 32, |b| {
-                                                            b.cursor_pointer().on_click(
-                                                                cx.listener(|this, _, _, cx| {
-                                                                    this.create_vcpus += 1;
-                                                                    cx.notify();
-                                                                }),
-                                                            )
-                                                        }),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(rgb(MUTED))
-                                                .child(format!("RAM: {} ГиБ", memory_mib / 1024)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .id("ram-less")
-                                                        .p_2()
-                                                        .bg(rgb(SURFACE))
-                                                        .child("− RAM")
-                                                        .when(
-                                                            !busy && memory_mib > 4 * 1024,
-                                                            |b| {
-                                                                b.cursor_pointer()
-                                                                    .on_click(cx.listener(
-                                                                    |this, _, _, cx| {
-                                                                        this.create_memory_mib -=
-                                                                            1024;
-                                                                        cx.notify();
-                                                                    },
-                                                                ))
-                                                            },
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id("ram-more")
-                                                        .p_2()
-                                                        .bg(rgb(SURFACE))
-                                                        .child("+ RAM")
-                                                        .when(
-                                                            !busy && memory_mib < 64 * 1024,
-                                                            |b| {
-                                                                b.cursor_pointer()
-                                                                    .on_click(cx.listener(
-                                                                    |this, _, _, cx| {
-                                                                        this.create_memory_mib +=
-                                                                            1024;
-                                                                        cx.notify();
-                                                                    },
-                                                                ))
-                                                            },
-                                                        ),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("confirm-create")
-                                                .p_3()
-                                                .rounded_md()
-                                                .bg(rgb(ACCENT))
-                                                .text_color(rgb(BACKGROUND))
-                                                .child("Создать конфигурацию")
-                                                .when(!busy, |b| {
-                                                    b.cursor_pointer().on_click(cx.listener(
-                                                        |this, _, _, cx| {
-                                                            this.create_configuration(cx);
-                                                            cx.notify();
-                                                        },
-                                                    ))
-                                                }),
-                                        ),
-                                )
-                            })
-                            .children(machines.into_iter().enumerate().map(|(index, vm)| {
-                                let id = vm.id.clone();
-                                let is_selected = selected.as_deref() == Some(id.as_str());
-                                let background = if is_selected { 0x263957 } else { SURFACE };
-                                div()
-                                    .id(("machine", index))
-                                    .rounded_lg()
-                                    .p_4()
-                                    .bg(rgb(background))
-                                    .border_1()
-                                    .border_color(rgb(if is_selected { ACCENT } else { STROKE }))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .w(px(8.))
-                                                    .h(px(8.))
-                                                    .rounded_full()
-                                                    .bg(rgb(vm_state::color(&vm.state))),
-                                            )
-                                            .child(
-                                                div()
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .child(vm.name),
-                                            ),
-                                    )
-                                    .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
-                                        "{} · {} vCPU · {} МиБ",
-                                        vm_state::label(&vm.state),
-                                        vm.vcpus,
-                                        vm.memory_mib
-                                    )))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.selected = Some(id.clone());
-                                        this.pending_force_stop = None;
-                                        this.pending_delete = None;
-                                        this.preflight_report = None;
-                                        cx.notify();
-                                    }))
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("vm-details")
-                            .flex_1()
-                            .min_h(px(0.))
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .rounded_lg()
-                            .bg(rgb(SURFACE))
-                            .p_5()
-                            .child(div().text_xl().child(selected_vm.as_ref().map_or_else(
-                                || "Выбери виртуальную машину".to_owned(),
-                                |vm| vm.name.clone(),
-                            )))
-                            .child(div().text_color(rgb(MUTED)).child(
-                                selected_vm.as_ref().map_or_else(
-                                    || "Конфигурации загружаются из velox-daemon".to_owned(),
-                                    |vm| format!("Состояние: {}", vm_state::label(&vm.state)),
-                                ),
-                            ))
-                            .when_some(
-                                selected_vm
-                                    .as_ref()
-                                    .and_then(|vm| vm.status_error.clone()),
-                                |panel, error| {
-                                    panel.child(
-                                        div()
-                                            .id("vm-qmp-warning")
-                                            .w_full()
-                                            .min_w(px(0.))
-                                            .p_3()
-                                            .rounded_md()
-                                            .border_1()
-                                            .border_color(rgb(STROKE))
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child("QMP не отвечает. Это не означает, что Windows выключена.")
-                                            .children(
-                                                ipc::wrap_report_line(&error, 52)
-                                                    .into_iter()
-                                                    .map(|line| div().min_w(px(0.)).text_sm().child(line)),
-                                            )
-                                            .child("Можно попробовать открыть Viewer. Не запускай ВМ повторно и не выключай принудительно.")
-                                    )
-                                },
-                            )
-                            .child(div().text_sm().text_color(rgb(MUTED)).child(
-                                selected_vm.as_ref().map_or_else(
-                                    || "Нет выбранной конфигурации".to_owned(),
-                                    |vm| {
-                                        format!(
-                                            "Ресурсы: {} vCPU · {} ГиБ RAM",
-                                            vm.vcpus,
-                                            vm.memory_mib as f64 / 1024.0
-                                        )
-                                    },
-                                ),
-                            ))
-                            .when_some(security_result, |panel, result| {
-                                panel.child(
-                                    div()
-                                        .id("security-result")
-                                        .w_full()
-                                        .min_w(px(0.))
-                                        .p_3()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(rgb(STROKE))
-                                        .text_sm()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .children(ipc::wrap_report_line(&result, 48).into_iter().map(|line| {
-                                            div().min_w(px(0.)).child(line)
-                                        }))
-                                )
-                            })
-                            .when_some(preflight_report, |panel, report| {
-                                panel.child(
-                                    div()
-                                        .id("windows-preflight-report")
-                                        .w_full()
-                                        .min_w(px(0.))
-                                        .p_3()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(rgb(STROKE))
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .children(report.into_iter().map(|line| {
-                                            div()
-                                                .w_full()
-                                                .min_w(px(0.))
-                                                .text_sm()
-                                                .child(line)
-                                        }))
-                                )
-                            })
-                            .when_some(selected_vm.clone(), |panel, vm| {
-                                let legacy = vm.hardware_identity.is_none();
-                                let hardware = vm.hardware_identity.clone();
-                                panel.child(
-                                    div()
-                                        .id("vm-hardware-identity")
-                                        .w_full()
-                                        .min_w(px(0.))
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .p_3()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(rgb(STROKE))
-                                        .child("Идентификаторы виртуального оборудования")
-                                        .child(
-                                            div().text_sm().text_color(rgb(MUTED)).child(if legacy {
-                                                "Старая ВМ: Velox не задавал UUID, серийный номер и MAC; QEMU выбирал значения по умолчанию.".to_owned()
-                                            } else {
-                                                "Постоянные идентификаторы закреплены в реестре Velox.".to_owned()
-                                            })
-                                        )
-                                        .when_some(hardware, |box_el, identity| {
-                                            box_el
-                                                .child(div().text_sm().child(format!("UUID: {}", identity.uuid)))
-                                                .child(div().text_sm().child(format!("SMBIOS: {}", identity.serial)))
-                                                .child(div().text_sm().child(format!("MAC: {}", identity.mac)))
-                                        })
-                                        .when(legacy && vm.state == "stopped", |box_el| {
-                                            box_el.child(
-                                                div().id("vm-enroll-hardware")
-                                                    .p_2()
-                                                    .bg(rgb(BACKGROUND))
-                                                    .child(if pending_hardware_enroll.as_deref() == Some(vm.id.as_str()) {
-                                                        "Подтвердить изменение ID этой ВМ"
-                                                    } else {
-                                                        "Создать постоянные ID для этой ВМ"
-                                                    })
-                                                    .when(!busy, |button| button.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                                        this.enroll_hardware(cx);
-                                                        cx.notify();
-                                                    })))
-                                            )
-                                        })
-                                        .child(div().text_sm().text_color(rgb(MUTED)).child(
-                                            "Назначение ID не удаляет корпоративную регистрацию Windows Autopilot."
-                                        ))
-                                )
-                            })
-                            .when(selected_state == "stopped" && !creating, |panel| {
-                                let tpm_enabled = selected_vm.as_ref().is_some_and(|vm| vm.tpm2_enabled);
-                                let secure_boot_enabled = selected_vm.as_ref().is_some_and(|vm| vm.secure_boot_enabled);
-                                panel.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .p_3()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(rgb(STROKE))
-                                        .child("Безопасность Windows 11")
-                                        .child(div().text_sm().text_color(rgb(MUTED)).child(
-                                            if tpm_enabled {
-                                                "TPM 2.0 включён · состояние хранится отдельно для этой ВМ"
-                                            } else {
-                                                "TPM 2.0 выключен · исходный профиль не менялся"
-                                            }
-                                        ))
-                                        .child(div().id("vm-toggle-tpm2").p_2().bg(rgb(BACKGROUND))
-                                            .child(if tpm_enabled { "Отключить TPM 2.0" } else { "Включить TPM 2.0" })
-                                            .when(!busy, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                                this.toggle_tpm2(cx);
-                                                cx.notify();
-                                            }))))
-                                        .child(div().text_sm().text_color(rgb(MUTED)).child(
-                                            if secure_boot_enabled {
-                                                "Secure Boot: профиль QEMU включён, ключи Microsoft подготовлены"
-                                            } else {
-                                                "Secure Boot выключен · нужна новая NVRAM с ключами Microsoft"
-                                            }
-                                        ))
-                                        .child(div().id("vm-secure-boot").p_2().bg(rgb(BACKGROUND))
-                                            .child(if secure_boot_enabled {
-                                                "Выключить Secure Boot"
-                                            } else if pending_secure_boot == selected && selected.is_some() {
-                                                "Подтвердить создание новой UEFI NVRAM"
-                                            } else {
-                                                "Подготовить Secure Boot"
-                                            })
-                                            .when(!busy, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                                this.toggle_secure_boot(cx);
-                                                cx.notify();
-                                            }))))
-                                        .child(div().id("windows-preflight").p_2().bg(rgb(BACKGROUND))
-                                            .child("Проверить готовность Windows")
-                                            .when(!busy, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                                this.check_windows_ready(cx);
-                                                cx.notify();
-                                            }))))
-                                        .child(div().text_sm().text_color(rgb(MUTED)).child(
-                                            "Состояние Secure Boot необходимо проверить непосредственно в гостевой Windows."
-                                        ))
-                                )
-                            })
-                            .when(has_media && !creating, |panel| {
-                                let iso = selected_vm.as_ref().and_then(|vm| vm.media.as_ref())
-                                    .map(|media| media.installer_iso.clone()).unwrap_or_default();
-                                let can_change = !busy && selected_state == "stopped";
-                                panel.child(
-                                    div().flex().flex_col().gap_2().p_3().rounded_md()
-                                        .border_1().border_color(rgb(STROKE))
-                                        .child("CD/DVD · сменный ISO")
-                                        .child(div().text_sm().text_color(rgb(MUTED)).child(
-                                            if iso.is_empty() { "Привод пуст".into() } else { iso.clone() }
-                                        ))
-                                        .child(div().flex().gap_2()
-                                            .child(div().id("change-optical-iso").p_2().bg(rgb(BACKGROUND))
-                                                .child("Подключить ISO")
-                                                .when(can_change, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                                    this.change_iso(false, cx);
-                                                    cx.notify();
-                                                }))))
-                                            .child(div().id("eject-optical-iso").p_2().bg(rgb(BACKGROUND))
-                                                .child("Извлечь ISO")
-                                                .when(can_change && !iso.is_empty(), |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                                    this.change_iso(true, cx);
-                                                    cx.notify();
-                                                }))))
-                                        )
-                                        .child(div().text_sm().text_color(rgb(MUTED)).child(
-                                            "ISO меняется независимо от Secure Boot и TPM. Сейчас — только при выключенной ВМ."
-                                        ))
-                                )
-                            })
-                            .when(selected_state == "stopped" && !creating, |panel| {
-                                panel.child(
-                                    div()
-                                        .id("media-configuration")
-                                        .p_3()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(rgb(STROKE))
-                                        .child(if editing_media == selected && selected.is_some() {
-                                            "Закрыть настройку носителей"
-                                        } else {
-                                            "Настроить диск и UEFI"
-                                        })
-                                        .when(!busy && !firmware_locked, |button| button.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_media();
-                                            cx.notify();
-                                        })))
-                                )
-                            })
-                            .when(editing_media == selected && selected.is_some() && !creating && !firmware_locked, |panel| {
-                                panel.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .p_3()
-                                        .border_1()
-                                        .border_color(rgb(STROKE))
-                                        .child("Существующие файлы Windows")
-                                        .child("Создание нового диска и персональной UEFI NVRAM")
-                                        .child(div().text_sm().text_color(rgb(MUTED)).child(format!("Размер нового QCOW2: {storage_size_gib} ГиБ")))
-                                        .child(div().flex().gap_2()
-                                            .child(div().id("new-disk-smaller").p_2().bg(rgb(BACKGROUND)).child("− 16 ГиБ")
-                                                .when(!busy && storage_size_gib > 64, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                                    this.storage_size_gib -= 16;
-                                                    cx.notify();
-                                                }))))
-                                            .child(div().id("new-disk-larger").p_2().bg(rgb(BACKGROUND)).child("+ 16 ГиБ")
-                                                .when(!busy && storage_size_gib < 512, |b| b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                                    this.storage_size_gib += 16;
-                                                    cx.notify();
-                                                }))))
-                                        )
-                                        .child(div().text_sm().text_color(rgb(MUTED)).child("Чтобы создать новый диск, оставь QCOW2 пустым и выбери шаблон OVMF_VARS ниже. Существующие файлы не перезаписываются."))
-                                        .child(div().id("prepare-new-storage").p_3().rounded_md()
-                                            .border_1().border_color(rgb(ACCENT))
-                                            .child("Создать новый QCOW2 + NVRAM")
-                                            .when(!busy && media.disk.is_empty() && !media.ovmf_vars.is_empty(), |b| {
-                                                b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                                    this.provision_storage(cx);
-                                                    cx.notify();
-                                                }))
-                                            })
-                                        )
-                                        .child("Подключить существующие файлы")
-
-                                        .child(Self::media_button(MediaField::Disk, !busy, cx))
-                                        .child(div().text_sm().text_color(rgb(MUTED)).child(if media.disk.is_empty() { "Диск не выбран".into() } else { media.disk.clone() }))
-                                        .when(!has_media, |form| form
-                                            .child(Self::media_button(MediaField::Iso, !busy, cx))
-                                            .child(div().text_sm().text_color(rgb(MUTED)).child(if media.installer_iso.is_empty() { "ISO необязателен".into() } else { media.installer_iso.clone() }))
-                                        )
-                                        .child(Self::media_button(MediaField::OvmfCode, !busy, cx))
-                                        .child(div().text_sm().text_color(rgb(MUTED)).child(if media.ovmf_code.is_empty() { "OVMF_CODE не выбран".into() } else { media.ovmf_code.clone() }))
-                                        .child(Self::media_button(MediaField::OvmfVars, !busy, cx))
-                                        .child(div().text_sm().text_color(rgb(MUTED)).child(if media.ovmf_vars.is_empty() { "OVMF_VARS не выбран".into() } else { media.ovmf_vars.clone() }))
-                                        .child(
-                                            div()
-                                                .id("save-media")
-                                                .p_3()
-                                                .rounded_md()
-                                                .bg(rgb(if !busy && media.complete() { ACCENT } else { BACKGROUND }))
-                                                .text_color(rgb(if !busy && media.complete() { BACKGROUND } else { MUTED }))
-                                                .child("Сохранить диск и UEFI")
-                                                .when(!busy && media.complete(), |b| {
-                                                    b.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                                                        this.save_media(cx);
-                                                        cx.notify();
-                                                    }))
-                                                })
-                                        )
-                                        .child(div().text_sm().text_color(rgb(MUTED)).child(
-                                            "Выбираются только существующие файлы. Создание дисков и UEFI NVRAM — следующий этап."
-                                        ))
-                                )
-                            })
-                            .when(selected_state == "stopped" && !creating, |panel| {
-                                panel.child(
-                                    div()
-                                        .id("edit-vm")
-                                        .p_3()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(rgb(STROKE))
-                                        .child(if editing == selected && selected.is_some() {
-                                            "Отмена редактирования"
-                                        } else {
-                                            "Настроить CPU и RAM"
-                                        })
-                                        .when(!busy, |b| {
-                                            b.cursor_pointer().on_click(cx.listener(
-                                                |this, _, _, cx| {
-                                                    this.toggle_edit();
-                                                    cx.notify();
-                                                },
-                                            ))
-                                        }),
-                                )
-                            })
-                            .when(
-                                editing == selected && selected.is_some() && !creating,
-                                |panel| {
-                                    panel.child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_3()
-                                            .p_3()
-                                            .border_1()
-                                            .border_color(rgb(STROKE))
-                                            .child(format!("vCPU: {edit_vcpus}"))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .id("edit-cpu-less")
-                                                            .p_2()
-                                                            .bg(rgb(BACKGROUND))
-                                                            .child("− CPU")
-                                                            .when(!busy && edit_vcpus > 1, |b| {
-                                                                b.cursor_pointer().on_click(
-                                                                    cx.listener(
-                                                                        |this, _, _, cx| {
-                                                                            this.edit_vcpus -= 1;
-                                                                            cx.notify();
-                                                                        },
-                                                                    ),
-                                                                )
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id("edit-cpu-more")
-                                                            .p_2()
-                                                            .bg(rgb(BACKGROUND))
-                                                            .child("+ CPU")
-                                                            .when(!busy && edit_vcpus < 32, |b| {
-                                                                b.cursor_pointer().on_click(
-                                                                    cx.listener(
-                                                                        |this, _, _, cx| {
-                                                                            this.edit_vcpus += 1;
-                                                                            cx.notify();
-                                                                        },
-                                                                    ),
-                                                                )
-                                                            }),
-                                                    ),
-                                            )
-                                            .child(format!("RAM: {} ГиБ", edit_memory_mib / 1024))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .id("edit-ram-less")
-                                                            .p_2()
-                                                            .bg(rgb(BACKGROUND))
-                                                            .child("− RAM")
-                                                            .when(
-                                                                !busy && edit_memory_mib > 4096,
-                                                                |b| {
-                                                                    b.cursor_pointer()
-                                                                        .on_click(cx.listener(
-                                                                        |this, _, _, cx| {
-                                                                            this.edit_memory_mib -=
-                                                                                1024;
-                                                                            cx.notify();
-                                                                        },
-                                                                    ))
-                                                                },
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id("edit-ram-more")
-                                                            .p_2()
-                                                            .bg(rgb(BACKGROUND))
-                                                            .child("+ RAM")
-                                                            .when(
-                                                                !busy && edit_memory_mib < 65536,
-                                                                |b| {
-                                                                    b.cursor_pointer()
-                                                                        .on_click(cx.listener(
-                                                                        |this, _, _, cx| {
-                                                                            this.edit_memory_mib +=
-                                                                                1024;
-                                                                            cx.notify();
-                                                                        },
-                                                                    ))
-                                                                },
-                                                            ),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("save-vm-resources")
-                                                    .p_3()
-                                                    .rounded_md()
-                                                    .bg(rgb(ACCENT))
-                                                    .text_color(rgb(BACKGROUND))
-                                                    .child("Сохранить параметры")
-                                                    .when(!busy, |b| {
-                                                        b.cursor_pointer().on_click(cx.listener(
-                                                            |this, _, _, cx| {
-                                                                this.save_edit(cx);
-                                                                cx.notify();
-                                                            },
-                                                        ))
-                                                    }),
-                                            ),
-                                    )
-                                },
-                            )
-                            .when(selected_state == "stopped" && !creating, |panel| {
-                                panel.child(
-                                    div()
-                                        .id("delete-vm")
-                                        .p_3()
-                                        .rounded_md()
-                                        .bg(rgb(DANGER))
-                                        .text_color(rgb(0xffffff))
-                                        .child(
-                                            if pending_delete == selected && selected.is_some() {
-                                                "Подтвердить удаление конфигурации"
-                                            } else {
-                                                "Удалить конфигурацию"
-                                            },
-                                        )
-                                        .when(!busy, |b| {
-                                            b.cursor_pointer().on_click(cx.listener(
-                                                |this, _, _, cx| {
-                                                    this.request_delete(cx);
-                                                    cx.notify();
-                                                },
-                                            ))
-                                        }),
-                                )
-                            })
-                            .when_some(operation, |parent, operation| {
-                                parent.child(
-                                    div()
-                                        .rounded_md()
-                                        .p_3()
-                                        .bg(rgb(0x263957))
-                                        .text_color(rgb(ACCENT))
-                                        .child(format!("● {operation}…")),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_2()
-                                    .child(Self::action_button(
-                                        "Запустить",
-                                        "vm-start",
-                                        !busy && vm_state::allows("vm-start", &selected_state),
-                                        cx,
-                                    ))
-                                    .child(Self::action_button(
-                                        "Пауза",
-                                        "vm-pause",
-                                        !busy && vm_state::allows("vm-pause", &selected_state),
-                                        cx,
-                                    ))
-                                    .child(Self::action_button(
-                                        "Продолжить",
-                                        "vm-resume",
-                                        !busy && vm_state::allows("vm-resume", &selected_state),
-                                        cx,
-                                    ))
-                                    .child(Self::action_button(
-                                        "Выключить",
-                                        "vm-shutdown",
-                                        !busy && vm_state::allows("vm-shutdown", &selected_state),
-                                        cx,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .id("force-stop")
-                                            .px_4()
-                                            .py_2()
-                                            .rounded_md()
-                                            .bg(rgb(
-                                                if !busy
-                                                    && vm_state::allows(
-                                                        "vm-force-stop",
-                                                        &selected_state,
-                                                    )
-                                                {
-                                                    DANGER
-                                                } else {
-                                                    BACKGROUND
-                                                },
-                                            ))
-                                            .text_color(rgb(
-                                                if !busy
-                                                    && vm_state::allows(
-                                                        "vm-force-stop",
-                                                        &selected_state,
-                                                    )
-                                                {
-                                                    0xffffff
-                                                } else {
-                                                    MUTED
-                                                },
-                                            ))
-                                            .child(
-                                                if pending_force_stop.as_ref() == selected.as_ref()
-                                                    && selected.is_some()
-                                                {
-                                                    "Подтвердить аварийную остановку"
-                                                } else {
-                                                    "Принудительно выключить"
-                                                },
-                                            )
-                                            .when(
-                                                !busy
-                                                    && vm_state::allows(
-                                                        "vm-force-stop",
-                                                        &selected_state,
-                                                    ),
-                                                |button| {
-                                                    button
-                                                        .cursor_pointer()
-                                                        .hover(|style| style.bg(rgb(0xa93c44)))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.request_force_stop(cx);
-                                                            cx.notify();
-                                                        }))
-                                                },
-                                            ),
-                                    )
-                                    .when(
-                                        pending_force_stop.as_ref() == selected.as_ref()
-                                            && selected.is_some(),
-                                        |parent| {
-                                            parent.child(
-                                                div()
-                                                    .id("cancel-force-stop")
-                                                    .px_4()
-                                                    .py_2()
-                                                    .rounded_md()
-                                                    .border_1()
-                                                    .border_color(rgb(STROKE))
-                                                    .cursor_pointer()
-                                                    .child("Отмена")
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.cancel_force_stop();
-                                                        cx.notify();
-                                                    })),
-                                            )
-                                        },
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("open-viewer")
-                                    .px_4()
-                                    .py_3()
-                                    .rounded_md()
-                                    .bg(rgb(
-                                        if !busy && vm_state::allows("vm-viewer", &selected_state) {
-                                            ACCENT
-                                        } else {
-                                            BACKGROUND
-                                        },
-                                    ))
-                                    .text_color(rgb(
-                                        if !busy && vm_state::allows("vm-viewer", &selected_state) {
-                                            0x10141d
-                                        } else {
-                                            MUTED
-                                        },
-                                    ))
-                                    .child("Открыть в GPUI Viewer")
-                                    .when(
-                                        !busy && vm_state::allows("vm-viewer", &selected_state),
-                                        |button| {
-                                            button.cursor_pointer().on_click(cx.listener(
-                                                |this, _, _, cx| {
-                                                    this.open_native_viewer(cx);
-                                                    cx.notify();
-                                                },
-                                            ))
-                                        },
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("open-external-viewer")
-                                    .text_sm()
-                                    .text_color(rgb(MUTED))
-                                    .child("Открыть через SPICE (резервный Viewer)")
-                                    .when(
-                                        !busy && vm_state::allows("vm-viewer", &selected_state),
-                                        |button| {
-                                            button.cursor_pointer().on_click(cx.listener(
-                                                |this, _, _, cx| {
-                                                    this.open_viewer(cx);
-                                                    cx.notify();
-                                                },
-                                            ))
-                                        },
-                                    ),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .p_4()
-                    .border_t_1()
-                    .border_color(rgb(STROKE))
-                    .text_sm()
-                    .text_color(rgb(MUTED))
-                    .child(message),
-            )
-    }
 }
 
 /// Открывает главное окно под Wayland (или X11 при отсутствии Wayland).

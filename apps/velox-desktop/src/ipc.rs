@@ -44,6 +44,7 @@ pub struct Machine {
     pub state: String,
     /// Причина недоступности QMP, если статус не удалось запросить.
     pub status_error: Option<String>,
+    pub guest_status: String,
     pub media: Option<MediaPaths>,
     pub tpm2_enabled: bool,
     pub secure_boot_enabled: bool,
@@ -327,6 +328,7 @@ pub fn list() -> Result<Vec<Machine>, String> {
             memory_mib: record["memory_mib"].as_u64().unwrap_or(0),
             state: "unknown".into(),
             status_error: None,
+            guest_status: "offline".into(),
             tpm2_enabled: record["tpm2_enabled"].as_bool().unwrap_or(false),
             secure_boot_enabled: record["secure_boot_enabled"].as_bool().unwrap_or(false),
             hardware_identity: record.get("hardware_identity").and_then(|value| {
@@ -364,6 +366,17 @@ pub fn list() -> Result<Vec<Machine>, String> {
                 machine.state = "unavailable".into();
                 machine.status_error = Some(error);
             }
+        }
+        if machine.state != "stopped" {
+            machine.guest_status = request("vm-guest-status", Some(&machine.id))
+                .map(|value| {
+                    let guest = &value["guest"];
+                    if guest["status"] == "connected" {
+                        format!("connected · v{} · RTT {} ms", guest["agent_version"].as_str().unwrap_or("?"), guest["rtt_ms"].as_u64().unwrap_or(0))
+                    } else {
+                        guest["status"].as_str().unwrap_or("unknown").to_owned()
+                    }
+                }).unwrap_or_else(|_| "unavailable".into());
         }
     }
     Ok(machines)
