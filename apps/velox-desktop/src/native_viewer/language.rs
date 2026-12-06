@@ -187,24 +187,45 @@ impl Phase {
         match self {
             Self::Entry => match host {
                 Some(target) if target == guest => (
-                    Self::Tracking { session, last: guest },
+                    Self::Tracking {
+                        session,
+                        last: guest,
+                    },
                     Action::None,
                 ),
                 Some(target) => (Self::Waiting { session, target }, Action::Guest(target)),
                 None => (Self::Entry, Action::None),
             },
-            Self::Waiting { session: expected, target } if expected == session => {
+            Self::Waiting {
+                session: expected,
+                target,
+            } if expected == session => {
                 if guest == target {
-                    (Self::Tracking { session, last: guest }, Action::None)
+                    (
+                        Self::Tracking {
+                            session,
+                            last: guest,
+                        },
+                        Action::None,
+                    )
                 } else {
                     (self, Action::None)
                 }
             }
-            Self::Tracking { session: expected, last } if expected == session => {
+            Self::Tracking {
+                session: expected,
+                last,
+            } if expected == session => {
                 if last == guest {
                     (self, Action::None)
                 } else {
-                    (Self::Tracking { session, last: guest }, Action::Host(guest))
+                    (
+                        Self::Tracking {
+                            session,
+                            last: guest,
+                        },
+                        Action::Host(guest),
+                    )
                 }
             }
             _ => (Self::Failed, Action::None),
@@ -224,10 +245,15 @@ fn run(id: &str, keyboard: &str, shared: &Shared) {
             generation = current;
             phase = Phase::Entry;
             entered = Instant::now();
-            shared.report(if current % 2 == 1 { "lang: entry" } else { "lang: idle" });
+            shared.report(if current % 2 == 1 {
+                "lang: entry"
+            } else {
+                "lang: idle"
+            });
         }
         if shared.active(generation) && phase != Phase::Failed {
-            if matches!(phase, Phase::Entry | Phase::Waiting { .. }) && entered.elapsed() > DEADLINE {
+            if matches!(phase, Phase::Entry | Phase::Waiting { .. }) && entered.elapsed() > DEADLINE
+            {
                 phase = Phase::Failed;
                 shared.report("lang: timeout");
             } else {
@@ -237,9 +263,13 @@ fn run(id: &str, keyboard: &str, shared: &Shared) {
                         let status = match phase {
                             Phase::Entry => "lang: entry",
                             Phase::Waiting { .. } => "lang: waiting",
-                            Phase::Tracking { last: Layout::Us, .. } => "lang: US",
-                            Phase::Tracking { last: Layout::Ru, .. } => "lang: RU",
-                            Phase::Failed => "lang: session changed",
+                            Phase::Tracking {
+                                last: Layout::Us, ..
+                            } => "lang: US",
+                            Phase::Tracking {
+                                last: Layout::Ru, ..
+                            } => "lang: RU",
+                            Phase::Failed => "lang: stopped",
                         };
                         if shared.active(generation) {
                             shared.report(status);
@@ -306,13 +336,19 @@ mod tests {
     fn host_is_authoritative_only_until_guest_confirmation() {
         let (waiting, action) = Phase::Entry.observe(1, Layout::Us, Some(Layout::Ru));
         assert_eq!(action, Action::Guest(Layout::Ru));
-        assert_eq!(waiting.observe(1, Layout::Us, None), (waiting, Action::None));
+        assert_eq!(
+            waiting.observe(1, Layout::Us, None),
+            (waiting, Action::None)
+        );
         let (tracking, action) = waiting.observe(1, Layout::Ru, None);
         assert_eq!(action, Action::None);
         let (next, action) = tracking.observe(1, Layout::Us, None);
         assert_eq!(action, Action::Host(Layout::Us));
         assert_eq!(next.observe(1, Layout::Us, None), (next, Action::None));
-        assert_eq!(next.observe(2, Layout::Ru, None), (Phase::Failed, Action::None));
+        assert_eq!(
+            next.observe(2, Layout::Ru, None),
+            (Phase::Failed, Action::None)
+        );
     }
 
     #[test]

@@ -593,7 +593,6 @@ mod video_tests {
     }
 }
 
-
 /// Снимок раскладок из существующего daemon IPC, без ожидания VGP.
 pub fn language_snapshot(id: &str) -> Result<Value, String> {
     let reply = request("vm-guest-status", Some(id))?;

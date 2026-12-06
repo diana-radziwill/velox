@@ -10,16 +10,28 @@ pub(super) struct Keyboard {
 
 impl Keyboard {
     fn parse(value: &Value) -> Result<Self, String> {
-        let names: Vec<_> = value["layout"].as_str().ok_or("missing layout")?.split(',').collect();
-        let variants: Vec<_> = value["variant"].as_str().ok_or("missing variant")?.split(',').collect();
+        let names: Vec<_> = value["layout"]
+            .as_str()
+            .ok_or("missing layout")?
+            .split(',')
+            .collect();
+        let variants: Vec<_> = value["variant"]
+            .as_str()
+            .ok_or("missing variant")?
+            .split(',')
+            .collect();
         if names.is_empty() || names.len() > 32 || variants.len() > names.len() {
             return Err("invalid XKB list".into());
         }
-        let layouts: Vec<_> = names.iter().enumerate().map(|(i, name)| {
-            Layout::from_xkb(name, variants.get(i).copied().unwrap_or(""))
-        }).collect();
-        let index = value["active_layout_index"].as_u64()
-            .and_then(|value| usize::try_from(value).ok()).ok_or("missing index")?;
+        let layouts: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| Layout::from_xkb(name, variants.get(i).copied().unwrap_or("")))
+            .collect();
+        let index = value["active_layout_index"]
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or("missing index")?;
         if index >= layouts.len() {
             return Err("invalid XKB index".into());
         }
@@ -32,7 +44,10 @@ impl Keyboard {
 
     /// Индекс вычисляется из порядка конкретного устройства.
     fn target_index(&self, target: Layout) -> Result<usize, String> {
-        let mut matches = self.layouts.iter().enumerate()
+        let mut matches = self
+            .layouts
+            .iter()
+            .enumerate()
             .filter(|(_, layout)| **layout == Some(target));
         let (index, _) = matches.next().ok_or("XKB layout unavailable")?;
         if matches.next().is_some() {
@@ -44,15 +59,20 @@ impl Keyboard {
 
 /// Не передаёт произвольные аргументы или имена устройств от Windows.
 pub(super) fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 200 && name.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    !name.is_empty()
+        && name.len() <= 200
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// Ограничивает время вызова штатным GNU timeout на Linux; без shell.
 fn command(args: &[&str]) -> Result<Output, String> {
     let result = Command::new("timeout")
         .args(["--kill-after=1s", "2s", "hyprctl"])
-        .args(args).output().map_err(|error| error.to_string())?;
+        .args(args)
+        .output()
+        .map_err(|error| error.to_string())?;
     if !result.status.success() {
         return Err("hyprctl failed".into());
     }
@@ -66,8 +86,11 @@ pub(super) fn read(name: &str) -> Result<Keyboard, String> {
     }
     let output = command(&["-j", "devices"])?;
     let value: Value = serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
-    let mut devices = value["keyboards"].as_array().ok_or("missing keyboards")?
-        .iter().filter(|value| value["name"].as_str() == Some(name));
+    let mut devices = value["keyboards"]
+        .as_array()
+        .ok_or("missing keyboards")?
+        .iter()
+        .filter(|value| value["name"].as_str() == Some(name));
     let selected = devices.next().ok_or("keyboard not found")?;
     if devices.next().is_some() {
         return Err("ambiguous keyboard".into());
@@ -83,7 +106,10 @@ pub(super) fn apply(name: &str, target: Layout, active: impl Fn() -> bool) -> Re
         return Ok(());
     }
     let output = command(&["switchxkblayout", name, &index.to_string()])?;
-    if !String::from_utf8_lossy(&output.stdout).trim().eq_ignore_ascii_case("ok") {
+    if !String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .eq_ignore_ascii_case("ok")
+    {
         return Err("switchxkblayout rejected".into());
     }
     if read(name)?.active()? != target {
@@ -99,10 +125,14 @@ mod tests {
 
     #[test]
     fn keyboard_order_and_variant_are_respected() {
-        let keyboard = Keyboard::parse(&json!({"layout":"ru,us","variant":"","active_layout_index":0})).unwrap();
+        let keyboard =
+            Keyboard::parse(&json!({"layout":"ru,us","variant":"","active_layout_index":0}))
+                .unwrap();
         assert_eq!(keyboard.active(), Ok(Layout::Ru));
         assert_eq!(keyboard.target_index(Layout::Us), Ok(1));
-        let other = Keyboard::parse(&json!({"layout":"us,ru","variant":"dvorak,","active_layout_index":0})).unwrap();
+        let other =
+            Keyboard::parse(&json!({"layout":"us,ru","variant":"dvorak,","active_layout_index":0}))
+                .unwrap();
         assert!(other.active().is_err());
         assert!(other.target_index(Layout::Us).is_err());
     }
