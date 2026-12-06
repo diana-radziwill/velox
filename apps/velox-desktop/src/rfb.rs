@@ -5,6 +5,7 @@
 //! Сетевые подключения и удалённую аутентификацию намеренно не поддерживаем.
 
 pub(crate) mod mailbox;
+pub(crate) mod tiles;
 
 use mailbox::Mailbox;
 use std::io::{self, Read, Write};
@@ -41,9 +42,19 @@ pub struct Frame {
     pub copy_duration: Duration,
 }
 
+/// Полный набор identity плиток для одного согласованного снимка.
+pub struct TiledFrame {
+    pub width: u16,
+    pub height: u16,
+    pub(crate) tiles: Vec<Arc<tiles::Tile>>,
+    pub published_at: Instant,
+    pub copy_duration: Duration,
+}
+
 /// События видеосессии от фонового RFB-reader.
 pub enum Event {
     Frame(Frame),
+    TiledFrame(TiledFrame),
     Disconnected(String),
 }
 
@@ -278,8 +289,11 @@ fn protocol_error(message: &'static str) -> io::Error {
 
 /// Сохраняет только последнее событие; блокировка на очень короткое время.
 fn publish(slot: &Mailbox<Event>, event: Event) -> bool {
-    let is_frame = matches!(&event, Event::Frame(_));
-    matches!(slot.publish(event), Some(Event::Frame(_))) && is_frame
+    let is_frame = matches!(&event, Event::Frame(_) | Event::TiledFrame(_));
+    matches!(
+        slot.publish(event),
+        Some(Event::Frame(_) | Event::TiledFrame(_))
+    ) && is_frame
 }
 
 /// Читает Raw-прямоугольник непосредственно в строки framebuffer.
@@ -388,6 +402,8 @@ fn read_frames_with_size(
     mut height: u16,
 ) -> io::Result<()> {
     let mut bgra = vec![0u8; usize::from(width) * usize::from(height) * 4];
+    let mut tiles = (std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1"))
+        .then(|| tiles::Tiles::new(width, height));
     loop {
         let mut message = [0u8; 1];
         stream.read_exact(&mut message)?;
@@ -425,6 +441,9 @@ fn read_frames_with_size(
                             width = rw;
                             height = rh;
                             bgra = vec![0; usize::from(width) * usize::from(height) * 4];
+                            if let Some(tiles) = &mut tiles {
+                                *tiles = tiles::Tiles::new(width, height);
+                            }
                             changed = true;
                         }
                         continue;
@@ -446,6 +465,9 @@ fn read_frames_with_size(
                                 width = rw;
                                 height = rh;
                                 bgra = vec![0; usize::from(width) * usize::from(height) * 4];
+                                if let Some(tiles) = &mut tiles {
+                                    *tiles = tiles::Tiles::new(width, height);
+                                }
                                 changed = true;
                             }
                         }
@@ -460,32 +482,46 @@ fn read_frames_with_size(
                         return Err(protocol_error("rectangle выходит за размеры framebuffer"));
                     }
                     read_raw_rectangle(&mut stream, &mut bgra, width, [x, y, rw, rh])?;
+                    if let Some(tiles) = &mut tiles {
+                        tiles.mark([x, y, rw, rh]);
+                    }
                     raw_bytes += u64::from(rw) * u64::from(rh) * 4;
                     changed = true;
                 }
                 if changed {
-                    // Сохраняем единственный готовый кадр без PNG encode/decode.
-                    // В фоне остаётся собственный framebuffer для частичных rect-обновлений.
                     let copy_started = Instant::now();
-                    let frame = bgra.clone();
-                    let copy_duration = copy_started.elapsed();
-                    // Публикация не блокирует рендер-поток; счётчик показывает
-                    // все полученные обновления, в том числе заменённые новыми.
+                    let (event, copied) = if let Some(tiles) = &mut tiles {
+                        let (snapshot, copied) = tiles.snapshot(&bgra);
+                        (
+                            Event::TiledFrame(TiledFrame {
+                                width,
+                                height,
+                                tiles: snapshot,
+                                copy_duration: copy_started.elapsed(),
+                                published_at: Instant::now(),
+                            }),
+                            copied,
+                        )
+                    } else {
+                        let frame = bgra.clone();
+                        let copied = frame.len();
+                        (
+                            Event::Frame(Frame {
+                                width,
+                                height,
+                                bgra: frame,
+                                copy_duration: copy_started.elapsed(),
+                                published_at: Instant::now(),
+                            }),
+                            copied,
+                        )
+                    };
                     video.received.fetch_add(1, Ordering::Relaxed);
                     video.raw_bytes.fetch_add(raw_bytes, Ordering::Relaxed);
                     video
                         .copied_bytes
-                        .fetch_add(frame.len() as u64, Ordering::Relaxed);
-                    if publish(
-                        events,
-                        Event::Frame(Frame {
-                            width,
-                            height,
-                            bgra: frame,
-                            published_at: Instant::now(),
-                            copy_duration,
-                        }),
-                    ) {
+                        .fetch_add(copied as u64, Ordering::Relaxed);
+                    if publish(events, event) {
                         video.replaced.fetch_add(1, Ordering::Relaxed);
                     }
                 }

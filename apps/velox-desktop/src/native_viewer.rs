@@ -8,6 +8,7 @@ mod keyboard;
 mod language;
 mod metrics;
 mod side_mouse;
+mod video_tiles;
 mod wayland_input;
 
 use crate::rfb::{Event, Frame, Input, Viewer};
@@ -179,6 +180,7 @@ pub struct NativeViewer {
     /// Каждую использованную текстуру нужно явно удалить через Window::drop_image.
     images_to_drop: Vec<Arc<RenderImage>>,
     image_rendered: bool,
+    tiles: video_tiles::Cache,
     width: u16,
     height: u16,
     buttons: u8,
@@ -287,11 +289,16 @@ impl NativeViewer {
                                 .unwrap_or_else(|| "—".into());
                             let viewer_fps = f64::from(viewer.viewer_frames) / elapsed;
                             let resolution_status = viewer.display.status((viewer.width, viewer.height));
+                            let video_mode = if std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1") {
+                                "tiles"
+                            } else {
+                                "full"
+                            };
                             let process_memory = process_rss_mib()
                                 .map(|mib| format!(" · RAM {mib} МиБ"))
                                 .unwrap_or_default();
                             viewer.status = format!(
-                                "{}×{} · RFB {:.0}/с · Viewer {:.0}/с · Q50/95/99 {}мс · C95 {}мс · Rx/clone {:.1}/{:.1} МиБ/с · drop {}{}{}",
+                                "{}×{} · {video_mode} · RFB {:.0}/с · Viewer {:.0}/с · Q50/95/99 {}мс · C95 {}мс · Rx/clone {:.1}/{:.1} МиБ/с · drop {}{}{}",
                                 viewer.width, viewer.height, source_fps, viewer_fps,
                                 delivery, copy, raw_rate, copy_rate, replaced, process_memory, resolution_status
                             );
@@ -321,6 +328,7 @@ impl NativeViewer {
             image: None,
             images_to_drop: Vec::new(),
             image_rendered: false,
+            tiles: video_tiles::Cache::default(),
             width: 0,
             height: 0,
             buttons: 0,
@@ -372,6 +380,28 @@ impl NativeViewer {
                     self.viewer_frames += 1;
                     self.delivery_samples.record(delivery_ms);
                     self.copy_samples.record(copy_ms);
+                }
+            }
+            Event::TiledFrame(frame) => {
+                let delivery_ms = frame.published_at.elapsed().as_secs_f64() * 1000.0;
+                let copy_ms = frame.copy_duration.as_secs_f64() * 1000.0;
+                match self.tiles.apply(frame.tiles) {
+                    Ok(()) => {
+                        if (self.width, self.height) != (frame.width, frame.height) {
+                            self.release_guest_input();
+                        }
+                        self.width = frame.width;
+                        self.height = frame.height;
+                        self.viewer_frames += 1;
+                        self.delivery_samples.record(delivery_ms);
+                        self.copy_samples.record(copy_ms);
+                    }
+                    Err(error) => {
+                        self.disconnected = true;
+                        self.release_guest_input();
+                        self.status = format!("Ошибка плиточного Viewer: {error}");
+                        self.transport.events().close();
+                    }
                 }
             }
             Event::Disconnected(error) => {
@@ -506,6 +536,7 @@ impl NativeViewer {
         self.release_guest_input();
         self.raw_keyboard = None;
         self.disconnected = true;
+        self.tiles.close(window);
         if let Some(image) = self.image.take() {
             self.images_to_drop.push(image);
         }
@@ -1140,6 +1171,7 @@ impl Render for NativeViewer {
                 eprintln!("Velox Viewer: не удалось освободить GPU-кадр: {error}");
             }
         }
+        self.tiles.release_retired(window);
         let embedded = self.embedded_region.is_some();
         let size = window.viewport_size();
         let (left, top, width, height) = self.embedded_region.unwrap_or((
@@ -1189,6 +1221,9 @@ impl Render for NativeViewer {
         self.sync_capture_indicator(cx);
         let image = self.image.clone();
         self.image_rendered = image.is_some();
+        let tiled = self
+            .tiles
+            .element(image_width, image_height, self.image_scale);
         let title = self.title.clone();
         let mode = self.display.mode;
         let (fixed_w, fixed_h) = self.display.fixed_size();
@@ -1429,6 +1464,7 @@ impl Render for NativeViewer {
                             viewer.button(event.button, false);
                         }),
                     )
+                    .when_some(tiled, |panel, tiled| panel.child(tiled))
                     .when_some(image, |panel, image| {
                         panel.child(
                             img(image)
