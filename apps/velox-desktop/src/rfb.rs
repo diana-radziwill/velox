@@ -4,6 +4,7 @@
 //! и DesktopSize. Пиксели передаются без PNG-кодирования.
 //! Сетевые подключения и удалённую аутентификацию намеренно не поддерживаем.
 
+mod coverage;
 pub(crate) mod mailbox;
 pub(crate) mod tiles;
 
@@ -181,8 +182,8 @@ impl Viewer {
                 &producer,
                 &reader_video,
                 &reader_extended_keyboard,
-                width,
-                height,
+                (width, height),
+                std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1"),
             ) {
                 publish(&producer, Event::Disconnected(error.to_string()));
             }
@@ -398,12 +399,14 @@ fn read_frames_with_size(
     events: &Mailbox<Event>,
     video: &VideoCounters,
     extended_keyboard: &std::sync::atomic::AtomicBool,
-    mut width: u16,
-    mut height: u16,
+    dimensions: (u16, u16),
+    tiled: bool,
 ) -> io::Result<()> {
+    let (mut width, mut height) = dimensions;
     let mut bgra = vec![0u8; usize::from(width) * usize::from(height) * 4];
-    let mut tiles = (std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1"))
-        .then(|| tiles::Tiles::new(width, height));
+    let mut tiles = tiled.then(|| tiles::Tiles::new(width, height));
+    // Не публикуем обнулённые или частично заполненные буферы.
+    let mut refresh = Some(coverage::Coverage::new(width, height));
     loop {
         let mut message = [0u8; 1];
         stream.read_exact(&mut message)?;
@@ -416,6 +419,7 @@ fn read_frames_with_size(
                     return Err(protocol_error("слишком много RFB rectangles"));
                 }
                 let mut changed = false;
+                let mut resized = false;
                 let mut raw_bytes = 0u64;
                 for _ in 0..rectangles {
                     let x = read_u16(&mut stream)?;
@@ -444,6 +448,8 @@ fn read_frames_with_size(
                             if let Some(tiles) = &mut tiles {
                                 *tiles = tiles::Tiles::new(width, height);
                             }
+                            refresh = Some(coverage::Coverage::new(width, height));
+                            resized = true;
                             changed = true;
                         }
                         continue;
@@ -468,6 +474,8 @@ fn read_frames_with_size(
                                 if let Some(tiles) = &mut tiles {
                                     *tiles = tiles::Tiles::new(width, height);
                                 }
+                                refresh = Some(coverage::Coverage::new(width, height));
+                                resized = true;
                                 changed = true;
                             }
                         }
@@ -485,10 +493,15 @@ fn read_frames_with_size(
                     if let Some(tiles) = &mut tiles {
                         tiles.mark([x, y, rw, rh]);
                     }
+                    if let Some(coverage) = &mut refresh {
+                        coverage.mark([x, y, rw, rh]);
+                    }
                     raw_bytes += u64::from(rw) * u64::from(rh) * 4;
-                    changed = true;
+                    changed |= rw != 0 && rh != 0;
                 }
-                if changed {
+                video.raw_bytes.fetch_add(raw_bytes, Ordering::Relaxed);
+                if changed && refresh.as_ref().is_none_or(coverage::Coverage::is_complete) {
+                    refresh = None;
                     let copy_started = Instant::now();
                     let (event, copied) = if let Some(tiles) = &mut tiles {
                         let (snapshot, copied) = tiles.snapshot(&bgra);
@@ -517,7 +530,6 @@ fn read_frames_with_size(
                         )
                     };
                     video.received.fetch_add(1, Ordering::Relaxed);
-                    video.raw_bytes.fetch_add(raw_bytes, Ordering::Relaxed);
                     video
                         .copied_bytes
                         .fetch_add(copied as u64, Ordering::Relaxed);
@@ -528,7 +540,9 @@ fn read_frames_with_size(
                 let mut output = writer
                     .lock()
                     .map_err(|_| protocol_error("RFB writer недоступен"))?;
-                request_frame(&mut output, width, height, true)?;
+                // RFC 6143: после потери содержимого запросить всю область.
+                // Пока покрытие неполное, сохраняем прежний отображаемый кадр.
+                request_frame(&mut output, width, height, !resized && refresh.is_none())?;
             }
             2 => {} // Bell
             3 => {
@@ -758,6 +772,93 @@ mod tests {
             y: 0,
         });
         assert_eq!(horizontal_press, [5, 64, 0, 0, 0, 0]);
+    }
+
+    /// Отправляет один Raw или pseudo rectangle в mock RFB-сервере.
+    fn send_rectangle(stream: &mut UnixStream, rect: [u16; 4], encoding: i32, payload: &[u8]) {
+        stream.write_all(&[0, 0, 0, 1]).unwrap();
+        for value in rect {
+            stream.write_all(&value.to_be_bytes()).unwrap();
+        }
+        stream.write_all(&encoding.to_be_bytes()).unwrap();
+        stream.write_all(payload).unwrap();
+    }
+
+    /// Проверяет фактические bytes FramebufferUpdateRequest.
+    fn expect_request(stream: &mut UnixStream, width: u16, height: u16, incremental: bool) {
+        let mut bytes = [0; 10];
+        stream.read_exact(&mut bytes).unwrap();
+        let mut expected = [3, u8::from(incremental), 0, 0, 0, 0, 0, 0, 0, 0];
+        expected[6..8].copy_from_slice(&width.to_be_bytes());
+        expected[8..10].copy_from_slice(&height.to_be_bytes());
+        assert_eq!(bytes, expected);
+    }
+
+    #[test]
+    fn resize_requests_complete_frame_before_publication() {
+        for tiled in [false, true] {
+            for encoding in [-223i32, -308] {
+                let (client, mut server) = UnixStream::pair().unwrap();
+                server
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let writer = Mutex::new(client.try_clone().unwrap());
+                let events = Arc::new(Mailbox::default());
+                let reader_events = Arc::clone(&events);
+                let worker = thread::spawn(move || {
+                    read_frames_with_size(
+                        client,
+                        &writer,
+                        &reader_events,
+                        &VideoCounters::default(),
+                        &std::sync::atomic::AtomicBool::new(false),
+                        (1, 1),
+                        tiled,
+                    )
+                });
+
+                send_rectangle(&mut server, [0, 0, 1, 1], 0, &[1, 2, 3, 0]);
+                expect_request(&mut server, 1, 1, true);
+                assert!(events.try_take().is_some());
+
+                // Новый размер пришёл отдельно от пиксельных данных.
+                let extended = [
+                    1, 0, 0, 0, // количество экранов
+                    0, 0, 0, 0, // id
+                    0, 0, 0, 0, // x/y
+                    0, 2, 0, 2, // width/height
+                    0, 0, 0, 0, // flags
+                ];
+                let payload = if encoding == -308 { &extended[..] } else { &[] };
+                send_rectangle(&mut server, [0, 0, 2, 2], encoding, payload);
+                expect_request(&mut server, 2, 2, false);
+                assert!(events.try_take().is_none());
+
+                // Даже неполный ответ не должен публиковать чёрные полосы.
+                send_rectangle(&mut server, [0, 0, 2, 1], 0, &[4; 8]);
+                expect_request(&mut server, 2, 2, false);
+                assert!(events.try_take().is_none());
+                send_rectangle(&mut server, [0, 1, 2, 1], 0, &[5; 8]);
+                expect_request(&mut server, 2, 2, true);
+                let pixels = match events.try_take().unwrap() {
+                    Event::Frame(frame) => {
+                        assert_eq!((frame.width, frame.height), (2, 2));
+                        frame.bgra
+                    }
+                    Event::TiledFrame(frame) => {
+                        assert_eq!((frame.width, frame.height), (2, 2));
+                        frame.tiles[0].take_pixels().unwrap()
+                    }
+                    Event::Disconnected(error) => panic!("{error}"),
+                };
+                assert_eq!(
+                    pixels,
+                    [4, 4, 4, 255, 4, 4, 4, 255, 5, 5, 5, 255, 5, 5, 5, 255]
+                );
+                drop(server);
+                assert!(worker.join().unwrap().is_err());
+            }
+        }
     }
 
     #[test]
