@@ -4,6 +4,9 @@
 //! и DesktopSize. Пиксели передаются без PNG-кодирования.
 //! Сетевые подключения и удалённую аутентификацию намеренно не поддерживаем.
 
+pub(crate) mod mailbox;
+
+use mailbox::Mailbox;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -114,7 +117,7 @@ pub struct VideoSnapshot {
 /// Все обращения к Unix-сокету выполняются на отдельных потоках.
 pub struct Viewer {
     /// Одно место под последний кадр; устаревшие кадры не накапливаются.
-    events: Arc<Mutex<Option<Event>>>,
+    events: Arc<Mailbox<Event>>,
     video: Arc<VideoCounters>,
 
     /// Сервер подтвердил поддержку QEMU extended keyboard -258.
@@ -147,7 +150,7 @@ impl Viewer {
         let writer = Arc::new(Mutex::new(input_socket));
         let (input_tx, input_rx) = mpsc::channel();
         let pointer = Arc::new(Mutex::new(None));
-        let events = Arc::new(Mutex::new(None));
+        let events = Arc::new(Mailbox::default());
         let producer = Arc::clone(&events);
         let video = Arc::new(VideoCounters::default());
         let reader_video = Arc::clone(&video);
@@ -184,9 +187,9 @@ impl Viewer {
         })
     }
 
-    /// Получает последний готовый кадр без блокировки главного потока.
-    pub fn poll(&self) -> Option<Event> {
-        self.events.lock().ok()?.take()
+    /// Возвращает единственный канал событий для асинхронного Viewer.
+    pub(crate) fn events(&self) -> Arc<Mailbox<Event>> {
+        Arc::clone(&self.events)
     }
 
     /// Возвращает приблизительно согласованный диагностический снимок.
@@ -251,6 +254,7 @@ impl Viewer {
 
 impl Drop for Viewer {
     fn drop(&mut self) {
+        self.events.close();
         let _ = self.shutdown.shutdown(std::net::Shutdown::Both);
     }
 }
@@ -273,15 +277,9 @@ fn protocol_error(message: &'static str) -> io::Error {
 }
 
 /// Сохраняет только последнее событие; блокировка на очень короткое время.
-fn publish(slot: &Mutex<Option<Event>>, event: Event) -> bool {
-    if let Ok(mut latest) = slot.lock() {
-        let replaced =
-            matches!(&*latest, Some(Event::Frame(_))) && matches!(&event, Event::Frame(_));
-        *latest = Some(event);
-        replaced
-    } else {
-        false
-    }
+fn publish(slot: &Mailbox<Event>, event: Event) -> bool {
+    let is_frame = matches!(&event, Event::Frame(_));
+    matches!(slot.publish(event), Some(Event::Frame(_))) && is_frame
 }
 
 /// Читает Raw-прямоугольник непосредственно в строки framebuffer.
@@ -383,7 +381,7 @@ fn request_frame(
 fn read_frames_with_size(
     mut stream: UnixStream,
     writer: &Mutex<UnixStream>,
-    events: &Mutex<Option<Event>>,
+    events: &Mailbox<Event>,
     video: &VideoCounters,
     extended_keyboard: &std::sync::atomic::AtomicBool,
     mut width: u16,
@@ -782,7 +780,7 @@ mod tests {
 
     #[test]
     fn publish_reports_replaced_frames_only() {
-        let slot = Mutex::new(None);
+        let slot = Mailbox::default();
         let frame = || {
             Event::Frame(Frame {
                 width: 1,
@@ -799,10 +797,10 @@ mod tests {
 
     #[test]
     fn latest_event_replaces_stale_frame() {
-        let slot = Mutex::new(None);
+        let slot = Mailbox::default();
         publish(&slot, Event::Disconnected("старое".into()));
         publish(&slot, Event::Disconnected("новое".into()));
-        let latest = slot.lock().unwrap().take();
+        let latest = slot.try_take();
         assert!(matches!(latest, Some(Event::Disconnected(message)) if message == "новое"));
     }
 }

@@ -176,8 +176,9 @@ pub struct NativeViewer {
     language: language::Handle,
     image: Option<Arc<RenderImage>>,
     /// GPUI хранит изображения в GPU-атласе, даже после удаления Arc.
-    /// Каждую заменённую текстуру нужно явно удалить через Window::drop_image.
+    /// Каждую использованную текстуру нужно явно удалить через Window::drop_image.
     images_to_drop: Vec<Arc<RenderImage>>,
+    image_rendered: bool,
     width: u16,
     height: u16,
     buttons: u8,
@@ -212,13 +213,30 @@ pub struct NativeViewer {
 }
 
 impl NativeViewer {
-    /// Создаёт представление и настраивает опрос готовых кадров (без блокировки UI).
+    /// Создаёт представление с событийным видеоканалом и отдельным таймером ввода.
     pub(crate) fn new(
         title: String,
         transport: Viewer,
         preference: Preference,
         cx: &mut Context<Self>,
     ) -> Self {
+        let events = transport.events();
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = events.next().await {
+                let disconnected = matches!(&event, Event::Disconnected(_));
+                if this
+                    .update(cx, |viewer, cx| viewer.receive_video(event, cx))
+                    .is_err()
+                    || disconnected
+                {
+                    break;
+                }
+                // Даём executor обработать ввод и render при непрерывном потоке.
+                // Это уступка после кадра, а не периодический опрос транспорта.
+                Timer::after(Duration::from_millis(1)).await;
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             loop {
                 Timer::after(Duration::from_millis(16)).await;
@@ -233,35 +251,6 @@ impl NativeViewer {
                             viewer.release_guest_input();
                         }
                         viewer.refresh_keyboard();
-                        if let Some(event) = viewer.transport.poll() {
-                            match event {
-                                Event::Frame(frame) => {
-                                    let width = frame.width;
-                                    let height = frame.height;
-                                    let delivery_ms = frame.published_at.elapsed().as_secs_f64() * 1000.0;
-                                    let copy_ms = frame.copy_duration.as_secs_f64() * 1000.0;
-                                    if let Some(image) = render_image(frame) {
-                                        if (viewer.width, viewer.height) != (width, height) {
-                                            viewer.release_guest_input();
-                                        }
-                                        viewer.width = width;
-                                        viewer.height = height;
-                                        if let Some(previous) = viewer.image.replace(image) {
-                                            viewer.images_to_drop.push(previous);
-                                        }
-                                        viewer.viewer_frames += 1;
-                                        viewer.delivery_samples.record(delivery_ms);
-                                        viewer.copy_samples.record(copy_ms);
-                                    }
-                                }
-                                Event::Disconnected(error) => {
-                                    viewer.disconnected = true;
-                                    viewer.release_guest_input();
-                                    viewer.status = format!("Соединение завершено: {error}");
-                                }
-                            }
-                            cx.notify();
-                        }
                         viewer.sync_capture_indicator(cx);
                         // Debounce: не отправляем запросы на каждом пикселе drag-resize.
                         if !viewer.display.busy
@@ -331,6 +320,7 @@ impl NativeViewer {
             capture_indicator: cx.new(|_| CaptureIndicator::new()),
             image: None,
             images_to_drop: Vec::new(),
+            image_rendered: false,
             width: 0,
             height: 0,
             buttons: 0,
@@ -357,6 +347,41 @@ impl NativeViewer {
             copy_samples: metrics::Samples::new(),
             disconnected: false,
         }
+    }
+
+    /// Применяет последнее событие видеоканала независимо от таймера ввода.
+    fn receive_video(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::Frame(frame) => {
+                let width = frame.width;
+                let height = frame.height;
+                let delivery_ms = frame.published_at.elapsed().as_secs_f64() * 1000.0;
+                let copy_ms = frame.copy_duration.as_secs_f64() * 1000.0;
+                if let Some(image) = render_image(frame) {
+                    if (self.width, self.height) != (width, height) {
+                        self.release_guest_input();
+                    }
+                    self.width = width;
+                    self.height = height;
+                    replace_video_image(
+                        &mut self.image,
+                        &mut self.image_rendered,
+                        &mut self.images_to_drop,
+                        image,
+                    );
+                    self.viewer_frames += 1;
+                    self.delivery_samples.record(delivery_ms);
+                    self.copy_samples.record(copy_ms);
+                }
+            }
+            Event::Disconnected(error) => {
+                self.disconnected = true;
+                self.release_guest_input();
+                self.status = format!("Соединение завершено: {error}");
+            }
+        }
+        self.sync_capture_indicator(cx);
+        cx.notify();
     }
 
     /// Меняет только режим отображения; Fit/Pixel не меняют Windows.
@@ -979,6 +1004,21 @@ fn parse_vm_rss_kib(status: &str) -> Option<u64> {
     })
 }
 
+/// Не ставит в очередь GPU-release кадры, которые ни разу не передавались render.
+fn replace_video_image<T>(
+    current: &mut Option<T>,
+    rendered: &mut bool,
+    retired: &mut Vec<T>,
+    next: T,
+) {
+    let previous = current.replace(next);
+    if std::mem::take(rendered)
+        && let Some(previous) = previous
+    {
+        retired.push(previous);
+    }
+}
+
 /// Оборачивает готовые BGRA8-байты в GPUI RenderImage без PNG.
 /// GPUI 0.2.2 принимает кадры в BGRA, хотя image::RgbaImage является
 /// контейнером с четырьмя байтами на пиксель.
@@ -1148,6 +1188,7 @@ impl Render for NativeViewer {
         self.refresh_keyboard();
         self.sync_capture_indicator(cx);
         let image = self.image.clone();
+        self.image_rendered = image.is_some();
         let title = self.title.clone();
         let mode = self.display.mode;
         let (fixed_w, fixed_h) = self.display.fixed_size();
@@ -1453,11 +1494,27 @@ mod tests {
         .unwrap();
         let mut current = Some(old.clone());
         let mut pending = Vec::new();
-        if let Some(replaced) = current.replace(new) {
-            pending.push(replaced);
-        }
+        let mut rendered = true;
+        replace_video_image(&mut current, &mut rendered, &mut pending, new);
         assert_eq!(pending.len(), 1);
         assert!(Arc::ptr_eq(&pending[0], &old));
+    }
+
+    #[test]
+    fn unrendered_frames_do_not_accumulate_gpu_release_entries() {
+        let mut current = Some(0);
+        let mut pending = Vec::new();
+        let mut rendered = true;
+        for value in 1..1000 {
+            replace_video_image(&mut current, &mut rendered, &mut pending, value);
+        }
+        assert_eq!(pending, [0]);
+        assert_eq!(current, Some(999));
+        assert!(!rendered);
+        pending.clear();
+        rendered = true;
+        replace_video_image(&mut current, &mut rendered, &mut pending, 1000);
+        assert_eq!(pending, [999]);
     }
 
     #[test]

@@ -71,3 +71,23 @@ C95 — время clone среди принятых кадров; Rx/clone — 
    KMD/UMD, ресурсы, очереди, fences, планирование, paging, reset и D3D DDI.
    [Подписание](https://learn.microsoft.com/windows-hardware/drivers/dashboard/driver-signing-offerings)
    и лицензии — критерии выбора. Secure Boot рабочей ВМ не менять.
+
+## A2.1 — событийная доставка
+
+Один слот с Waker под общей блокировкой заменяет 16-мс опрос кадров. Waker
+вызывается после освобождения mutex; старый кадр тоже освобождается вне lock.
+Один потребитель получает последнее событие; закрытие Viewer будит ожидающую
+задачу и запрещает публикацию. После обработки кадра уступаем executor на 1 мс,
+чтобы не монополизировать UI. Таймер 16 мс оставлен для ввода, resize и сводки.
+RenderImage, который ни разу не передан render, не требует drop_image.
+Между render сохраняется не более одного ранее переданного кадра для release;
+при закрытии освобождается и текущий. Полный clone и atlas upload пока остаются.
+Сравнить Q50/95/99 с предыдущим снимком 6.6/14.5/15.3 мс, не считать это present latency.
+
+На GTX 1660 SUPER пользователя подтверждены hardware Vulkan 1.4.351, OpenGL 4.6,
+NVIDIA 615.78.08 и наличие параметров venus/blob/hostmem/gfxstream-vulkan в QEMU
+11.1.2. nvidia-smi показал Velox Desktop 133 МиБ VRAM (один снимок).
+Это не подтверждает запуск Venus, импорт DMA-BUF или гостевой Direct3D.
+Mesa указывает NVIDIA proprietary 570.86+ в требованиях Venus:
+https://docs.mesa3d.org/drivers/venus.html — сначала проверяем нужные extensions
+и реальное выполнение тестов на отдельном госте без смены рабочей ВМ.

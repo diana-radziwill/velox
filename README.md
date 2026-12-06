@@ -336,3 +336,9 @@ Windows. Проверка: `cargo run -p velox-cli -- vm-guest-status windows-1`
 `VELOX_LAYOUT_KEYBOARD=<имя из hyprctl -j devices>`. Поддерживаются стандартные
 US/RU, подтверждённый Wayland capture и Guest Tools +layout2. Без переменной
 функция выключена; пользовательская конфигурация Hyprland не изменяется.
+
+### Событийная доставка видео (эксперимент)
+
+Viewer получает последние RFB-кадры через однопозиционный async mailbox без
+16-мс опроса видео. Таймер ввода и Dynamic Display сохранён. Полное CPU clone
+и GPU atlas upload остаются; требуется проверка задержек на реальном Viewer.
