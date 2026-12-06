@@ -369,3 +369,9 @@ Viewer получает последние RFB-кадры через одноп�
 `VELOX_VIDEO_TILES=1 VELOX_VIDEO_CANVAS=1 VELOX_VIDEO_MUTABLE=1 python3 scripts/gpui-mutable-atlas.py run --release`
 использует GPUI 0.2.2 с отдельным проверяемым патчем; обычный Cargo build
 не изменяется. Показатели A/U/R — операции областей атласа, не GPU present.
+
+### Единая GPU-поверхность (эксперимент)
+
+К запуску mutable build добавить `VELOX_VIDEO_SURFACE=1`. Отдельная BGRA
+texture на весь framebuffer, частичные uploads и один sprite. CPU копии и
+RFB сохраняются. S/U/R — allocation/update/reuse, не GPU present.

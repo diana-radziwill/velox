@@ -242,3 +242,6 @@ Guest Agent Connectivity Foundation подтверждён на Windows 11 / Oma
 
 - [x] A3.1 Canvas подтверждён пользователем: 1420×750, 28/28 и 29/29 обновлений/с, P95 CPU paint 0.47/0.18 мс, err 0.
 - [ ] A3.2a: экспериментальная стабильная GPU-область на плитку, explicit update API и проверяемый patch GPUI 0.2.2. CI + реальный GPU, A/U/R, resize/close. Это не единая texture.
+
+- [x] A3.2a: mutable atlas проверен на GTX 1660 SUPER, 1600×764; A/U/R 0/249/360 и 0/279/414, RAM 141 МиБ, VRAM Desktop 139 МиБ (одиночные интервалы, не A/B benchmark).
+- [ ] A3.2b: отдельная BGRA GPU texture на экран, один sprite, dirty regions, S/U/R; CI и ручная проверка resize/close. Резервный mutable tiles.

@@ -1,6 +1,8 @@
 //! Переиспользование неизменившихся GPUI RenderImage в плиточном Viewer.
 
 use super::video_canvas::{self, PaintStats, PaintTile};
+#[cfg(velox_mutable_atlas)]
+use super::video_surface;
 use crate::rfb::tiles::Tile;
 use gpui::{Div, ObjectFit, RenderImage, Window, div, img, prelude::*, px};
 use image::{Frame, RgbaImage};
@@ -27,6 +29,8 @@ pub(super) struct Cache {
     mutable: bool,
     #[cfg(velox_mutable_atlas)]
     retired_video: Vec<gpui::ImageId>,
+    #[cfg(velox_mutable_atlas)]
+    surface: video_surface::State,
 }
 
 impl Cache {
@@ -37,6 +41,12 @@ impl Cache {
             mutable: std::env::var("VELOX_VIDEO_MUTABLE").as_deref() == Ok("1")
                 && std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1")
                 && std::env::var("VELOX_VIDEO_CANVAS").as_deref() == Ok("1"),
+            surface: video_surface::State::new(
+                std::env::var("VELOX_VIDEO_SURFACE").as_deref() == Ok("1")
+                    && std::env::var("VELOX_VIDEO_MUTABLE").as_deref() == Ok("1")
+                    && std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1")
+                    && std::env::var("VELOX_VIDEO_CANVAS").as_deref() == Ok("1"),
+            ),
             ..Self::default()
         };
         #[cfg(not(velox_mutable_atlas))]
@@ -49,6 +59,18 @@ impl Cache {
         #[cfg(velox_mutable_atlas)]
         {
             self.mutable
+        }
+        #[cfg(not(velox_mutable_atlas))]
+        {
+            false
+        }
+    }
+
+    /// Отдельная GPU-текстура активна только для поддерживаемых размеров.
+    pub(super) fn is_surface(&self) -> bool {
+        #[cfg(velox_mutable_atlas)]
+        {
+            self.surface.is_active()
         }
         #[cfg(not(velox_mutable_atlas))]
         {
@@ -114,6 +136,13 @@ impl Cache {
                 self.retired.push(old.image);
             }
         }
+        #[cfg(velox_mutable_atlas)]
+        self.surface.update(next.last().map(|entry| {
+            [
+                entry.source.x + entry.source.width,
+                entry.source.y + entry.source.height,
+            ]
+        }));
         self.entries = next;
         Ok(())
     }
@@ -149,6 +178,25 @@ impl Cache {
         if self.entries.is_empty() {
             return None;
         }
+        #[cfg(velox_mutable_atlas)]
+        if let Some((id, dimensions)) = self.surface.paint_key() {
+            let regions = self
+                .entries
+                .iter()
+                .map(|entry| gpui::VideoRegion {
+                    origin: [entry.source.x, entry.source.y],
+                    image: Arc::clone(&entry.image),
+                })
+                .collect();
+            return Some(video_surface::element(
+                width,
+                height,
+                id,
+                dimensions,
+                regions,
+                Rc::clone(&self.paint),
+            ));
+        }
         let mut tiles = Vec::with_capacity(self.entries.len());
         for entry in &mut self.entries {
             tiles.push(PaintTile {
@@ -183,6 +231,8 @@ impl Cache {
     /// Удаляет только ранее использованные atlas entries.
     pub(super) fn release_retired(&mut self, window: &mut Window) {
         #[cfg(velox_mutable_atlas)]
+        self.surface.release_retired(window);
+        #[cfg(velox_mutable_atlas)]
         for id in self.retired_video.drain(..) {
             window.drop_video_image(id);
         }
@@ -195,6 +245,8 @@ impl Cache {
 
     /// Освобождает все ресурсы при закрытии embedded Viewer.
     pub(super) fn close(&mut self, window: &mut Window) {
+        #[cfg(velox_mutable_atlas)]
+        self.surface.update(None);
         for entry in self.entries.drain(..) {
             if entry.rendered {
                 #[cfg(velox_mutable_atlas)]

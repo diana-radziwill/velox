@@ -251,3 +251,10 @@ RFB-reader запрашивает non-incremental кадр после факти
 три env VELOX_VIDEO_TILES=1, VELOX_VIDEO_CANVAS=1, VELOX_VIDEO_MUTABLE=1.
 Стабильная GPU-область на плитку, A/U/R — allocation/update/reuse за интервал.
 Обычный `cargo run --release --locked` остаётся независимым от патча.
+
+### Единая GPU texture (A3.2b)
+
+К mutable build добавить VELOX_VIDEO_SURFACE=1. Статус surface, S/U/R —
+новые отдельные textures, обновления регионов, переиспользование регионов.
+Один sprite на весь экран; прежний viewport, ввод, полный refresh при resize.
+Без SURFACE сохраняется режим mutable; обычный build остаётся прежним.

@@ -180,6 +180,178 @@ pub enum VideoImageStatus {
         }
         self.command_encoder.start();""")
 
+    patch_surface(root)
+
+
+def patch_surface(root):
+    """Добавляет отдельную BGRA texture и один sprite для всего framebuffer."""
+    platform = root / "src/platform.rs"
+    replace(platform, "    fn remove(&self, key: &AtlasKey);", """    fn get_or_update_surface(
+        &self,
+        _key: &AtlasKey,
+        _size: Size<DevicePixels>,
+        _regions: &[crate::VideoRegion],
+    ) -> Result<(AtlasTile, crate::VideoSurfaceStatus)> {
+        anyhow::bail!("Video surface unsupported by this backend")
+    }
+    fn remove(&self, key: &AtlasKey);""")
+    window = root / "src/window.rs"
+    replace(window, "/// Represents the two different phases when dispatching events.", """/// One immutable BGRA tile in a complete row-major video surface snapshot.
+pub struct VideoRegion {
+    /// Origin in guest pixels.
+    pub origin: [u16; 2],
+    /// Latest immutable tile revision.
+    pub image: Arc<RenderImage>,
+}
+
+/// Counts queued surface operations, not GPU completion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VideoSurfaceStatus {
+    /// New dedicated texture allocations (zero or one).
+    pub allocated: u64,
+    /// Regions with newly queued pixel uploads.
+    pub updated: u64,
+    /// Regions whose revision was already queued or uploaded.
+    pub reused: u64,
+}
+
+/// Validate a complete, nonoverlapping 256-pixel grid before touching the GPU.
+pub fn validate_video_regions(dimensions: [u16; 2], regions: &[VideoRegion]) -> Result<()> {
+    let [w, h] = dimensions.map(usize::from);
+    anyhow::ensure!(w > 0 && h > 0 && w <= 4096 && h <= 4096
+        && w * h <= 2560 * 1600, "Invalid video surface dimensions");
+    let cols = w.div_ceil(256);
+    anyhow::ensure!(regions.len() == cols * h.div_ceil(256), "Incomplete video grid");
+    for (index, region) in regions.iter().enumerate() {
+        let x = index % cols * 256;
+        let y = index / cols * 256;
+        let tw = (w - x).min(256);
+        let th = (h - y).min(256);
+        anyhow::ensure!(region.origin == [x as u16, y as u16], "Invalid tile origin");
+        let bytes = region.image.as_bytes(0).ok_or_else(|| anyhow!("Missing tile pixels"))?;
+        let size = region.image.size(0);
+        anyhow::ensure!(size.width.0 == tw as i32 && size.height.0 == th as i32
+            && bytes.len() == tw * th * 4, "Invalid video region dimensions");
+    }
+    Ok(())
+}
+
+/// Represents the two different phases when dispatching events.""")
+    replace(window, "    /// Retire an exclusive video atlas identity; does not drop CPU image data.", """    /// Paint one dedicated BGRA texture, uploading only changed grid regions.
+    /// Stable identity must be exclusive and replaced when dimensions change.
+    pub fn paint_video_surface(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        stable_id: crate::ImageId,
+        dimensions: [u16; 2],
+        regions: &[VideoRegion],
+    ) -> Result<VideoSurfaceStatus> {
+        self.invalidator.debug_assert_paint();
+        validate_video_regions(dimensions, regions)?;
+        let [w, h] = dimensions;
+        let size = size(DevicePixels(i32::from(w)), DevicePixels(i32::from(h)));
+        let params = RenderImageParams { image_id: stable_id, frame_index: 0 };
+        let (tile, status) = self.sprite_atlas.get_or_update_surface(
+            &params.into(), size, regions,
+        )?;
+        let scale_factor = self.scale_factor();
+        let bounds = bounds.scale(scale_factor);
+        let content_mask = self.content_mask().scale(scale_factor);
+        let opacity = self.element_opacity();
+        self.next_frame.scene.insert_primitive(PolychromeSprite {
+            order: 0,
+            pad: 0,
+            grayscale: false,
+            bounds: bounds.map_origin(|origin| origin.floor()).map_size(|size| size.ceil()),
+            content_mask,
+            corner_radii: Corners::default(),
+            tile,
+            opacity,
+        });
+        Ok(status)
+    }
+
+    /// Retire an exclusive video atlas identity; does not drop CPU image data.""")
+    atlas = root / "src/platform/blade/blade_atlas.rs"
+    replace(atlas, "    video_revisions: FxHashMap<AtlasKey, crate::ImageId>,", """    video_revisions: FxHashMap<AtlasKey, crate::ImageId>,
+    surface_revisions: FxHashMap<AtlasKey, Vec<crate::ImageId>>,""")
+    replace(atlas, "            video_revisions: Default::default(),", """            video_revisions: Default::default(),
+            surface_revisions: Default::default(),""")
+    replace(atlas, "    fn remove(&self, key: &AtlasKey) {", """    fn get_or_update_surface(
+        &self,
+        key: &AtlasKey,
+        size: Size<DevicePixels>,
+        regions: &[crate::VideoRegion],
+    ) -> Result<(AtlasTile, crate::VideoSurfaceStatus)> {
+        // Window::paint_video_surface already validated the complete grid.
+        let mut lock = self.0.lock();
+        let mut status = crate::VideoSurfaceStatus::default();
+        let tile = if let Some(tile) = lock.tiles_by_key.get(key).cloned() {
+            anyhow::ensure!(tile.bounds.size == size, "Video surface geometry changed");
+            anyhow::ensure!(lock.surface_revisions.contains_key(key), "Video key collision");
+            tile
+        } else {
+            // Dedicated texture is never shared with text, icons or other tiles.
+            let texture = lock.push_texture(size, AtlasTextureKind::Polychrome, true);
+            texture.live_atlas_keys = 1;
+            let tile = AtlasTile {
+                texture_id: texture.id,
+                tile_id: crate::TileId(0),
+                padding: 0,
+                bounds: Bounds {
+                    origin: Point { x: DevicePixels(0), y: DevicePixels(0) },
+                    size,
+                },
+            };
+            lock.tiles_by_key.insert(key.clone(), tile.clone());
+            status.allocated = 1;
+            tile
+        };
+        let old = lock.surface_revisions.remove(key).unwrap_or_default();
+        let mut revisions = Vec::with_capacity(regions.len());
+        for (index, region) in regions.iter().enumerate() {
+            let revision = region.image.id;
+            revisions.push(revision);
+            if old.get(index) == Some(&revision) {
+                status.reused += 1;
+                continue;
+            }
+            let bounds = Bounds {
+                origin: Point {
+                    x: DevicePixels(i32::from(region.origin[0])),
+                    y: DevicePixels(i32::from(region.origin[1])),
+                },
+                size: region.image.size(0),
+            };
+            let bytes = region.image.as_bytes(0).ok_or_else(|| anyhow::anyhow!("Missing video pixels"))?;
+            lock.uploads.retain(|upload| upload.id != tile.texture_id || upload.bounds != bounds);
+            lock.upload_texture(tile.texture_id, bounds, bytes);
+            status.updated += 1;
+        }
+        lock.surface_revisions.insert(key.clone(), revisions);
+        lock.video_work |= status.updated > 0;
+        Ok((tile, status))
+    }
+
+    fn remove(&self, key: &AtlasKey) {""")
+    replace(atlas, "        lock.video_revisions.remove(key);", """        lock.video_revisions.remove(key);
+        let dedicated = lock.surface_revisions.remove(key).is_some();""")
+    replace(atlas, "        lock.uploads.retain(|upload| upload.id != id || upload.bounds != tile.bounds);", """        lock.uploads.retain(|upload| upload.id != id || (!dedicated && upload.bounds != tile.bounds));""")
+    replace(atlas, "                .find_map(|texture| texture.allocate(size))", """                .filter(|texture| !texture.dedicated)
+                .find_map(|texture| texture.allocate(size))""")
+    replace(atlas, "        let texture = self.push_texture(size, texture_kind);", "        let texture = self.push_texture(size, texture_kind, false);")
+    replace(atlas, """        kind: AtlasTextureKind,
+    ) -> &mut BladeAtlasTexture {""", """        kind: AtlasTextureKind,
+        dedicated: bool,
+    ) -> &mut BladeAtlasTexture {""")
+    replace(atlas, "        let size = min_size.max(&DEFAULT_ATLAS_SIZE);", """        let size = if dedicated { min_size } else { min_size.max(&DEFAULT_ATLAS_SIZE) };""")
+    replace(atlas, '            name: "atlas",', '            name: if dedicated { "velox video surface" } else { "atlas" },')
+    replace(atlas, "            allocator: etagere::BucketedAtlasAllocator::new(size.into()),", """            // Dedicated texture never uses this allocator.
+            allocator: etagere::BucketedAtlasAllocator::new(
+                if dedicated { DEFAULT_ATLAS_SIZE.into() } else { size.into() }),
+            dedicated,""")
+    replace(atlas, "    allocator: BucketedAtlasAllocator,", "    allocator: BucketedAtlasAllocator,\n    dedicated: bool,")
+
 
 def write_if_changed(path, content):
     """Не инвалидирует Cargo без изменения содержимого."""

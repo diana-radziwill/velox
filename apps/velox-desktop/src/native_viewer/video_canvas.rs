@@ -22,6 +22,8 @@ pub(super) struct PaintStats {
     errors: u64,
     #[cfg(velox_mutable_atlas)]
     atlas: [u64; 3],
+    #[cfg(velox_mutable_atlas)]
+    surface: [u64; 3],
 }
 
 impl Default for PaintStats {
@@ -32,16 +34,26 @@ impl Default for PaintStats {
             errors: 0,
             #[cfg(velox_mutable_atlas)]
             atlas: [0; 3],
+            #[cfg(velox_mutable_atlas)]
+            surface: [0; 3],
         }
     }
 }
 
 impl PaintStats {
     /// Записывает один вызов paint, включая неудачные попытки.
-    fn record(&mut self, millis: f64, errors: u64) {
+    pub(super) fn record(&mut self, millis: f64, errors: u64) {
         self.samples.record(millis);
         self.calls += 1;
         self.errors += errors;
+    }
+
+    /// Учитывает выделение отдельной texture и загрузки её регионов.
+    #[cfg(velox_mutable_atlas)]
+    pub(super) fn record_surface(&mut self, status: gpui::VideoSurfaceStatus) {
+        self.surface[0] += status.allocated;
+        self.surface[1] += status.updated;
+        self.surface[2] += status.reused;
     }
 
     /// Возвращает p95 CPU paint, частоту callback и ошибки за интервал.
@@ -57,6 +69,10 @@ impl PaintStats {
         #[cfg(velox_mutable_atlas)]
         {
             let [allocated, updated, reused] = std::mem::take(&mut self.atlas);
+            let [surfaces, uploads, unchanged] = std::mem::take(&mut self.surface);
+            if surfaces + uploads + unchanged > 0 {
+                return format!("{status} · S/U/R {surfaces}/{uploads}/{unchanged}");
+            }
             if allocated + updated + reused > 0 {
                 return format!("{status} · A/U/R {allocated}/{updated}/{reused}");
             }

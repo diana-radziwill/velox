@@ -156,3 +156,20 @@ VELOX_VIDEO_MUTABLE=1` вместе с patched build; без последней 
 RAM/VRAM, err=0 и A близко к нулю при неизменной геометрии. CI не проверяет GPU.
 Исходная ревизия GPUI из .cargo_vcs_info: 69e2130295c2649963eb639fc70b4f2ee8ea1624
 (dirty); поэтому источник патча — опубликованный crate, не Git checkout.
+
+## A3.2b — отдельная GPU-поверхность
+
+В patched build с VELOX_VIDEO_TILES=1, VELOX_VIDEO_CANVAS=1,
+VELOX_VIDEO_MUTABLE=1 и VELOX_VIDEO_SURFACE=1 используется отдельная texture
+точного размера framebuffer, зарегистрированная в Blade texture storage.
+Обычный atlas allocator не может использовать эту texture. Один sprite
+выводит экран, плитки остаются только immutable CPU revisions и upload regions.
+Перед выделением проверяются полный row-major grid, координаты, размеры,
+длина BGRA и пределы 4096 на сторону / 2560×1600 pixels. При превышении
+предела используется mutable tiles. На resize новый stable ID, полное
+заполнение texture; предыдущая удаляется через синхронизацию Blade. Удаление
+отменяет все pending uploads этой texture, а не только full bounds.
+S/U/R — новые отдельные textures / загрузки регионов / reuse регионов.
+После первой загрузки S=0 при неизменном размере. Это не число GPU presents.
+Сохраняются CPU копии, staging, консервативный GPU wait и RFB. Нет DMA-BUF,
+GPU readback или гарантии прироста FPS. Проверить на реальном NVIDIA GPU.

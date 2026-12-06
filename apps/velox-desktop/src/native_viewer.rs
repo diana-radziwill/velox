@@ -9,6 +9,8 @@ mod language;
 mod metrics;
 mod side_mouse;
 mod video_canvas;
+#[cfg(velox_mutable_atlas)]
+mod video_surface;
 mod video_tiles;
 mod wayland_input;
 
@@ -291,7 +293,9 @@ impl NativeViewer {
                                 .unwrap_or_else(|| "—".into());
                             let viewer_fps = f64::from(viewer.viewer_frames) / elapsed;
                             let resolution_status = viewer.display.status((viewer.width, viewer.height));
-                            let video_mode = if viewer.tiles.is_mutable() {
+                            let video_mode = if viewer.tiles.is_surface() {
+                                "surface"
+                            } else if viewer.tiles.is_mutable() {
                                 "mutable"
                             } else if viewer.canvas_video {
                                 "canvas"
