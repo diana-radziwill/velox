@@ -145,7 +145,7 @@ impl Viewer {
     /// Выполняет handshake и запускает читатель/писатель RFB.
     ///
     /// Вызывать только в фоне: handshake имеет IO timeout.
-    pub fn connect(path: &Path) -> Result<Self, String> {
+    pub fn connect(path: &Path, tiled: bool) -> Result<Self, String> {
         if !path.is_absolute() {
             return Err("нужен абсолютный путь к локальному VNC-сокету".into());
         }
@@ -183,7 +183,7 @@ impl Viewer {
                 &reader_video,
                 &reader_extended_keyboard,
                 (width, height),
-                std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1"),
+                tiled,
             ) {
                 publish(&producer, Event::Disconnected(error.to_string()));
             }

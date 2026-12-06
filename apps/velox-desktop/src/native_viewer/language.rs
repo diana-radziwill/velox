@@ -143,10 +143,8 @@ pub(super) struct Handle {
 
 impl Handle {
     /// Явный выбор устройства нужен, когда main — виртуальная клавиатура Fcitx5.
-    pub(super) fn start(id: String) -> Self {
-        let keyboard = std::env::var("VELOX_LAYOUT_KEYBOARD")
-            .ok()
-            .filter(|name| hyprland::valid_name(name));
+    pub(super) fn start(id: String, keyboard: Option<String>) -> Self {
+        let keyboard = keyboard.filter(|name| hyprland::valid_name(name));
         let shared = Arc::new(Shared {
             generation: AtomicU64::new(0),
             epoch: AtomicU64::new(0),

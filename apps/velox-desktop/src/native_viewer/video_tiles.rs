@@ -35,22 +35,18 @@ pub(super) struct Cache {
 
 impl Cache {
     /// Создаёт кэш; mutable включается только в patched Canvas.
-    pub(super) fn new() -> Self {
+    pub(super) fn new(mode: crate::preferences::VideoMode) -> Self {
         #[cfg(velox_mutable_atlas)]
         let cache = Self {
-            mutable: std::env::var("VELOX_VIDEO_MUTABLE").as_deref() == Ok("1")
-                && std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1")
-                && std::env::var("VELOX_VIDEO_CANVAS").as_deref() == Ok("1"),
-            surface: video_surface::State::new(
-                std::env::var("VELOX_VIDEO_SURFACE").as_deref() == Ok("1")
-                    && std::env::var("VELOX_VIDEO_MUTABLE").as_deref() == Ok("1")
-                    && std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1")
-                    && std::env::var("VELOX_VIDEO_CANVAS").as_deref() == Ok("1"),
-            ),
+            mutable: mode.mutable(),
+            surface: video_surface::State::new(mode == crate::preferences::VideoMode::Surface),
             ..Self::default()
         };
         #[cfg(not(velox_mutable_atlas))]
-        let cache = Self::default();
+        let cache = {
+            let _ = mode;
+            Self::default()
+        };
         cache
     }
 

@@ -1,6 +1,7 @@
 //! Компактная оболочка Desktop. Состояние и IPC остаются в Desktop.
 pub(crate) mod capture;
 mod settings;
+mod preferences;
 pub(crate) mod theme;
 
 use crate::{Desktop, ipc, vm_state};
@@ -19,6 +20,7 @@ pub(crate) enum Page {
     Settings,
     Viewer,
     Diagnostics,
+    Preferences,
 }
 
 /// Точное действие кнопок зависит от последнего подтверждённого состояния QMP.
@@ -171,6 +173,17 @@ impl Desktop {
                 },
             ))
             .child(div().flex_1())
+            .child(button(
+                "preferences",
+                "preferences",
+                if self.page == Page::Preferences { CYAN } else { MUTED },
+                !busy,
+                cx,
+                |this, _, _, cx| {
+                    this.open_preferences(cx);
+                    cx.notify();
+                },
+            ))
             .child(button(
                 "refresh",
                 "refresh",
@@ -564,7 +577,9 @@ impl Render for Desktop {
                                         .p_3()
                                         .when(self.creating, |p| p.child(self.creation(cx)))
                                         .when(!self.creating, |p| {
-                                            if let Some(vm) = &vm {
+                                            if page == Page::Preferences {
+                                                p.child(self.preferences_panel(cx))
+                                            } else if let Some(vm) = &vm {
                                                 match page {
                                                     Page::Overview => {
                                                         p.child(self.overview(vm, cx))
@@ -576,6 +591,7 @@ impl Render for Desktop {
                                                         p.child(self.diagnostics(vm, cx))
                                                     }
                                                     Page::Viewer => p.child("Подключение Viewer…"),
+                                                    Page::Preferences => unreachable!(),
                                                 }
                                             } else {
                                                 p.child(

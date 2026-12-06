@@ -408,8 +408,8 @@ def prepare():
 def main():
     """Запускает check/test/run с отдельным lock, без изменения registry."""
     args = sys.argv[1:]
-    if not args or args[0] not in ("check", "test", "run"):
-        raise SystemExit("usage: gpui-mutable-atlas.py check|test|run [cargo options]")
+    if not args or args[0] not in ("check", "test", "run", "build"):
+        raise SystemExit("usage: gpui-mutable-atlas.py check|test|run|build [cargo options]")
     manifest = prepare()
     env = dict(os.environ, VELOX_BUILD_MUTABLE_ATLAS="1")
     env.setdefault("CARGO_TARGET_DIR", str(APP / "target"))

@@ -152,6 +152,7 @@ pub fn open(
     session: Viewer,
     title: &str,
     preference: Preference,
+    settings: crate::preferences::Preferences,
 ) -> Result<(), String> {
     let bounds = Bounds::centered(None, size(px(1050.), px(750.)), cx);
     let name = title.to_owned();
@@ -161,7 +162,7 @@ pub fn open(
             app_id: Some("velox-viewer".into()),
             ..Default::default()
         },
-        move |_, cx| cx.new(|cx| NativeViewer::new(name, session, preference, cx)),
+        move |_, cx| cx.new(|cx| NativeViewer::new(name, session, preference, settings, cx)),
     )
     .map(|_| ())
     .map_err(|error| error.to_string())
@@ -185,6 +186,7 @@ pub struct NativeViewer {
     image_rendered: bool,
     tiles: video_tiles::Cache,
     canvas_video: bool,
+    tiled_video: bool,
     width: u16,
     height: u16,
     buttons: u8,
@@ -224,6 +226,7 @@ impl NativeViewer {
         title: String,
         transport: Viewer,
         preference: Preference,
+        settings: crate::preferences::Preferences,
         cx: &mut Context<Self>,
     ) -> Self {
         let events = transport.events();
@@ -299,7 +302,7 @@ impl NativeViewer {
                                 "mutable"
                             } else if viewer.canvas_video {
                                 "canvas"
-                            } else if std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1") {
+                            } else if viewer.tiled_video {
                                 "tiles"
                             } else {
                                 "full"
@@ -330,7 +333,8 @@ impl NativeViewer {
             }
         })
         .detach();
-        let language = language::Handle::start(title.clone());
+        let mode = settings.video.effective();
+        let language = language::Handle::start(title.clone(), settings.keyboard);
         Self {
             title,
             transport,
@@ -343,9 +347,9 @@ impl NativeViewer {
             image: None,
             images_to_drop: Vec::new(),
             image_rendered: false,
-            tiles: video_tiles::Cache::new(),
-            canvas_video: std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1")
-                && std::env::var("VELOX_VIDEO_CANVAS").as_deref() == Ok("1"),
+            tiles: video_tiles::Cache::new(mode),
+            canvas_video: mode.canvas(),
+            tiled_video: mode.tiled(),
             width: 0,
             height: 0,
             buttons: 0,

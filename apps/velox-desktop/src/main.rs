@@ -10,6 +10,7 @@ mod clipboard;
 mod file_picker;
 mod ipc;
 mod native_viewer;
+mod preferences;
 mod rfb;
 mod ui;
 mod vm_state;
@@ -42,6 +43,11 @@ fn launch_viewer(id: &str) -> Result<(), String> {
 /// Модель окна менеджера виртуальных машин.
 struct Desktop {
     machines: Vec<ipc::Machine>,
+    preferences: preferences::Preferences,
+    preferences_draft: preferences::Preferences,
+    keyboard_devices: Vec<String>,
+    keyboard_status: String,
+    keyboard_loading: bool,
     page: Page,
     iso_menu: bool,
     recent_iso: Vec<String>,
@@ -85,8 +91,13 @@ struct Desktop {
 
 impl Desktop {
     /// Создаёт окно, инициирует асинхронную загрузку и автообновление раз в 2 секунды.
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(cx: &mut Context<Self>, preferences: preferences::Preferences, warning: Option<String>) -> Self {
         let desktop = Self {
+            preferences_draft: preferences.clone(),
+            preferences,
+            keyboard_devices: Vec::new(),
+            keyboard_status: String::new(),
+            keyboard_loading: false,
             machines: Vec::new(),
             page: Page::Overview,
             iso_menu: false,
@@ -95,7 +106,7 @@ impl Desktop {
             auto_viewer: None,
             selected: None,
             clipboard: None,
-            message: "Подключение к Velox Daemon…".into(),
+            message: warning.map_or_else(|| "Подключение к Velox Daemon…".into(), |error| format!("Настройки Desktop: {error}")),
             security_result: None,
             preflight_report: None,
             pending_secure_boot: None,
@@ -394,21 +405,22 @@ impl Desktop {
         }
         self.action_busy = true;
         self.active_operation = Some(format!("Подключение встроенного Viewer: {id}"));
+        let settings = self.preferences.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     let socket = ipc::native_viewer_socket(&id)?;
-                    let viewer = rfb::Viewer::connect(Path::new(&socket))?;
+                    let viewer = rfb::Viewer::connect(Path::new(&socket), settings.video.effective().tiled())?;
                     let preference = native_viewer::display::preference::load(&id);
-                    Ok::<_, String>((id, viewer, preference))
+                    Ok::<_, String>((id, viewer, preference, settings))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
                 this.active_operation = None;
                 this.message = match result {
-                    Ok((id, viewer, preference)) => {
-                        match native_viewer::open(cx, viewer, &id, preference) {
+                    Ok((id, viewer, preference, settings)) => {
+                        match native_viewer::open(cx, viewer, &id, preference, settings) {
                             Ok(()) => format!("Нативный GPUI Viewer открыт: {id}"),
                             Err(error) => format!("Не удалось открыть окно Viewer: {error}"),
                         }
@@ -449,25 +461,26 @@ impl Desktop {
         }
         self.action_busy = true;
         self.active_operation = Some("Подключение RFB".into());
+        let settings = self.preferences.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     let socket = ipc::native_viewer_socket(&id)?;
-                    let viewer = rfb::Viewer::connect(Path::new(&socket))?;
+                    let viewer = rfb::Viewer::connect(Path::new(&socket), settings.video.effective().tiled())?;
                     let preference = native_viewer::display::preference::load(&id);
-                    Ok::<_, String>((id, viewer, preference))
+                    Ok::<_, String>((id, viewer, preference, settings))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.action_busy = false;
                 this.active_operation = None;
                 match result {
-                    Ok((id, viewer, preference))
+                    Ok((id, viewer, preference, settings))
                         if this.selected.as_deref() == Some(id.as_str())
                             && this.page == Page::Viewer =>
                     {
                         let entity = cx.new(|cx| {
-                            native_viewer::NativeViewer::new(id.clone(), viewer, preference, cx)
+                            native_viewer::NativeViewer::new(id.clone(), viewer, preference, settings, cx)
                         });
                         this.embedded = Some((id, entity));
                         this.message = "Viewer подключён".into();
@@ -1065,7 +1078,8 @@ impl Desktop {
 
 /// Открывает главное окно под Wayland (или X11 при отсутствии Wayland).
 fn main() {
-    Application::new().run(|cx: &mut App| {
+    let (preferences, warning) = preferences::Preferences::load();
+    Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1050.), px(690.)), cx);
         if let Err(error) = cx.open_window(
             WindowOptions {
@@ -1074,7 +1088,7 @@ fn main() {
                 window_min_size: Some(size(px(760.), px(480.))),
                 ..Default::default()
             },
-            |_, cx| cx.new(Desktop::new),
+            move |_, cx| cx.new(|cx| Desktop::new(cx, preferences, warning)),
         ) {
             eprintln!("Не удалось открыть окно Velox: {error}");
         }

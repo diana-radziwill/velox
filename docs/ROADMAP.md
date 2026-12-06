@@ -245,3 +245,7 @@ Guest Agent Connectivity Foundation подтверждён на Windows 11 / Oma
 
 - [x] A3.2a: mutable atlas проверен на GTX 1660 SUPER, 1600×764; A/U/R 0/249/360 и 0/279/414, RAM 141 МиБ, VRAM Desktop 139 МиБ (одиночные интервалы, не A/B benchmark).
 - [ ] A3.2b: отдельная BGRA GPU texture на экран, один sprite, dirty regions, S/U/R; CI и ручная проверка resize/close. Резервный mutable tiles.
+
+- [x] A3.2b: Surface подтверждён пользователем, чёрные полосы исчезли; 1292×726, S/U/R 0/254/178, RAM 138 МиБ, VRAM 107 МиБ, P95 paint 0.26 мс (одиночный снимок).
+- [ ] Глобальные Desktop preferences: выбор видеорежима и клавиатуры, сохранение XDG, применение при открытии Viewer; сборка отделена от запуска. Проверить UI и Language Sync.
+- [ ] Убрать Python из build pipeline после закрепления поддерживаемой версии GPUI patch/fork; сейчас Python только при подготовке сборки.

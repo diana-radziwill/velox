@@ -375,3 +375,14 @@ Viewer получает последние RFB-кадры через одноп�
 К запуску mutable build добавить `VELOX_VIDEO_SURFACE=1`. Отдельная BGRA
 texture на весь framebuffer, частичные uploads и один sprite. CPU копии и
 RFB сохраняются. S/U/R — allocation/update/reuse, не GPU present.
+
+### Глобальные настройки Desktop
+
+Кнопка `preferences` открывает выбор full/tiles/canvas/mutable/surface и
+клавиатуры Hyprland (off или явное устройство). Save сохраняет в
+`$XDG_CONFIG_HOME/velox/desktop.json` (по умолчанию `~/.config/velox/desktop.json`).
+Настройки применяются при следующем открытии Viewer; гость продолжает работать.
+Старые env учитываются только при отсутствии файла, после Save файл приоритетен.
+Обычная сборка использует canvas fallback для mutable/surface. Сборка с патчем:
+`python3 scripts/gpui-mutable-atlas.py build --release`, затем напрямую
+`./apps/velox-desktop/target/release/velox-desktop` (Python при запуске не нужен).
