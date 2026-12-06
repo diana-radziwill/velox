@@ -395,3 +395,7 @@ QEMU TCG без дисков и сети в приватной D-Bus-сесси�
 Нужны qemu-system-x86_64 с display dbus, dbus-run-session и timeout.
 CI компилирует пример и проверяет stride/границы/формат; реальный QEMU
 проверяется отдельно. SHM, DMA-BUF и интеграция Viewer ещё не реализованы.
+
+Для D-Bus smoke теперь требуются GNU binutils (`as`, `ld`): тестовый
+boot sector генерирует три горизонтальные RGB-полосы. Временный диск
+подключается read-only и удаляется после теста. Успех: `VGA RGB pattern: PASS`.

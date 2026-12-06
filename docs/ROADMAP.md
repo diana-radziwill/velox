@@ -255,3 +255,6 @@ Guest Agent Connectivity Foundation подтверждён на Windows 11 / Oma
 - [ ] A4.3: Unix.Map, shared memory lifetime и метрики; затем DMA-BUF.
 
 - [ ] A4.1 smoke: проверить повторное подключение при Update вне Scanout (возможный upstream QEMU resize bug), лог версии и геометрии. До подтверждения не интегрировать в основной Viewer.
+
+- [x] A4.1: QEMU 11.1.2, resync после 640×480 → 720×400, 77 updates, 0 errors.
+- [ ] A4.1: подтвердить VGA RGB pattern smoke на реальном QEMU до интеграции.

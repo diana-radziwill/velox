@@ -94,6 +94,39 @@ impl Framebuffer {
         Ok(())
     }
 
+    /// Читает девять RGB точек внутри трёх горизонтальных полос.
+    pub(super) fn pattern_samples(&self) -> [[u8; 3]; 9] {
+        std::array::from_fn(|index| {
+            let x = self.width as usize * (index % 3 + 1) / 4;
+            let y = self.height as usize * (index / 3 * 2 + 1) / 6;
+            let offset = (y * self.width as usize + x) * 4;
+            [
+                self.pixels[offset + 2],
+                self.pixels[offset + 1],
+                self.pixels[offset],
+            ]
+        })
+    }
+
+    /// Проверяет геометрию VGA mode 13h и порядок RGB, включая double scan.
+    pub(super) fn matches_test_pattern(&self) -> bool {
+        matches!(self.width, 320 | 640)
+            && matches!(self.height, 200 | 400)
+            && self
+                .pattern_samples()
+                .iter()
+                .enumerate()
+                .all(|(index, rgb)| {
+                    rgb.iter().enumerate().all(|(channel, &value)| {
+                        if channel == index / 3 {
+                            value >= 200
+                        } else {
+                            value <= 16
+                        }
+                    })
+                })
+    }
+
     /// Диагностический FNV-1a checksum всех пикселей, не криптографический хэш.
     pub(super) fn checksum(&self) -> u64 {
         self.pixels.iter().fold(0xcbf29ce484222325, |hash, byte| {
@@ -123,6 +156,34 @@ mod tests {
         assert_eq!(frame.pixels, [1, 2, 3, 255, 4, 5, 6, 255]);
         frame.update([0, 1, 1, 1], 4, ARGB, &[7, 8, 9, 0]).unwrap();
         assert_eq!(frame.pixels, [1, 2, 3, 255, 7, 8, 9, 255]);
+    }
+
+    #[test]
+    fn rgb_pattern_rejects_black_wrong_order_and_wrong_geometry() {
+        let mut data = vec![0; 320 * 200 * 4];
+        let black = Framebuffer::new(320, 200, 1280, XRGB, &data).unwrap();
+        assert!(!black.matches_test_pattern());
+        for y in 0..200 {
+            let bgra = if y < 66 {
+                [0, 0, 255, 0]
+            } else if y < 134 {
+                [0, 255, 0, 0]
+            } else {
+                [255, 0, 0, 0]
+            };
+            for pixel in data[y * 1280..(y + 1) * 1280].chunks_exact_mut(4) {
+                pixel.copy_from_slice(&bgra);
+            }
+        }
+        let frame = Framebuffer::new(320, 200, 1280, XRGB, &data).unwrap();
+        assert!(frame.matches_test_pattern());
+        let wrong_size = Framebuffer::new(640, 100, 2560, XRGB, &data).unwrap();
+        assert!(!wrong_size.matches_test_pattern());
+        for pixel in data.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        let swapped = Framebuffer::new(320, 200, 1280, XRGB, &data).unwrap();
+        assert!(!swapped.matches_test_pattern());
     }
 
     #[test]

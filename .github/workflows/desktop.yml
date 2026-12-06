@@ -8,6 +8,7 @@ on:
       - ".github/workflows/desktop.yml"
       - "scripts/gpui-mutable-atlas.py"
       - "scripts/dbus-display-smoke.sh"
+      - "scripts/dbus-vga-pattern.S"
   workflow_dispatch:
 
 # Для каждого нового коммита оставляем только актуальную сборку ветки.
@@ -37,6 +38,13 @@ jobs:
       - run: cargo test --manifest-path apps/velox-desktop/Cargo.toml
       - name: Test D-Bus framebuffer
         run: cargo test --locked --manifest-path apps/velox-desktop/Cargo.toml --example dbus_probe
+      - name: Check VGA test boot sector
+        run: |
+          as --32 -o /tmp/velox-pattern.o scripts/dbus-vga-pattern.S
+          ld -m elf_i386 -Ttext 0x7c00 --oformat binary -o /tmp/velox-pattern.img /tmp/velox-pattern.o
+          test "$(wc -c < /tmp/velox-pattern.img)" -eq 512
+          test "$(od -An -tx1 -j510 -N2 /tmp/velox-pattern.img | tr -d ' \n')" = 55aa
+          bash -n scripts/dbus-display-smoke.sh
       - name: Check experimental mutable atlas
         run: python3 scripts/gpui-mutable-atlas.py check
       - name: Test experimental mutable atlas

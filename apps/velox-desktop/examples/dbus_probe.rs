@@ -133,6 +133,13 @@ fn connect(
 
 /// Проверяет настоящий кадр; при несовпадении геометрии открывает новый listener.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    let pattern = first.as_deref() == Some(std::ffi::OsStr::new("--pattern"));
+    let output = if pattern { args.next() } else { first };
+    if args.next().is_some() {
+        return Err("usage: dbus_probe [--pattern] [output.ppm]".into());
+    }
     let bus = Connection::session()?;
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut retries = 0;
@@ -168,10 +175,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         last_scanouts = state.scanouts;
                     }
                     let stable = stable_since.unwrap().elapsed();
-                    if stable >= Duration::from_secs(2)
-                        || (stable >= Duration::from_millis(750) && state.updates > 0)
+                    let frame = state.frame.as_ref().unwrap();
+                    let ready = if pattern {
+                        frame.matches_test_pattern()
+                    } else {
+                        true
+                    };
+                    if ready
+                        && (stable >= Duration::from_secs(2)
+                            || (stable >= Duration::from_millis(750) && state.updates > 0))
                     {
-                        let frame = state.frame.as_ref().unwrap();
                         println!("D-Bus Display: {}x{} BGRA8", frame.width, frame.height);
                         println!(
                             "Scanout={} Update={} Rx={} bytes errors={} resync={} checksum={:016x}",
@@ -182,8 +195,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             retries,
                             frame.checksum()
                         );
-                        if let Some(path) = std::env::args_os().nth(1) {
-                            frame.write_ppm(std::path::Path::new(&path))?;
+                        if pattern {
+                            println!("VGA RGB pattern: PASS");
+                        }
+                        if let Some(path) = &output {
+                            frame.write_ppm(std::path::Path::new(path))?;
                         }
                         return Ok(());
                     }
@@ -192,16 +208,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             if started.elapsed() >= Duration::from_secs(5) {
+                if pattern {
+                    let state = state.lock().unwrap();
+                    if let Some(frame) = &state.frame {
+                        eprintln!(
+                            "RGB pattern not ready: {}x{}, samples={:?}",
+                            frame.width,
+                            frame.height,
+                            frame.pattern_samples()
+                        );
+                    }
+                    // Уменьшение размера иногда не обнаруживается по границам
+                    // Update. Повторный Scanout нужен и в этом случае.
+                    break;
+                }
                 return Err("Не получен стабильный Scanout".into());
             }
             thread::sleep(Duration::from_millis(50));
         }
         drop(listener);
         retries += 1;
-        eprintln!("Переподключение D-Bus после смены поверхности ({attempt}/5)");
+        eprintln!("Переподключение D-Bus для нового Scanout ({attempt}/5)");
         thread::sleep(Duration::from_millis(350));
     }
-    Err("Не удалось восстановить согласованный Scanout после пяти попыток".into())
+    Err("Не удалось получить согласованный кадр после пяти попыток".into())
 }
 
 #[cfg(test)]
