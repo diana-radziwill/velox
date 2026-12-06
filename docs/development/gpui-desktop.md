@@ -244,3 +244,10 @@ RFB-reader запрашивает non-incremental кадр после факти
 через один Canvas и `Window::paint_image`. P95 и paint — CPU callback и его
 частота, не GPU present. Layout и ввод используют прежнюю область framebuffer.
 Атлас и immutable RenderImage сохраняются; mutable texture пока не реализована.
+
+### Mutable atlas trial
+
+Изолированная сборка `python3 scripts/gpui-mutable-atlas.py run --release`,
+три env VELOX_VIDEO_TILES=1, VELOX_VIDEO_CANVAS=1, VELOX_VIDEO_MUTABLE=1.
+Стабильная GPU-область на плитку, A/U/R — allocation/update/reuse за интервал.
+Обычный `cargo run --release --locked` остаётся независимым от патча.

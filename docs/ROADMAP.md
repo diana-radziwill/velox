@@ -239,3 +239,6 @@ Guest Agent Connectivity Foundation подтверждён на Windows 11 / Oma
 - [x] A2.2: плитки и полный refresh после resize проверены пользователем; в 1398×752 измерены 24/24 и 29/29 обновлений/с, clone 69.6 и 53.1 МиБ/с. Нет строгого A/B бенчмарка.
 - [ ] A3.1: один GPUI Canvas для плиток, прямой CPU paint и метрики; опционально, проверить на GPU.
 - [ ] A3.2: persistent mutable surface API Linux (в GPUI 0.2.2 paint_surface только macOS); отдельный backend patch с валидацией ресурсов и синхронизацией.
+
+- [x] A3.1 Canvas подтверждён пользователем: 1420×750, 28/28 и 29/29 обновлений/с, P95 CPU paint 0.47/0.18 мс, err 0.
+- [ ] A3.2a: экспериментальная стабильная GPU-область на плитку, explicit update API и проверяемый patch GPUI 0.2.2. CI + реальный GPU, A/U/R, resize/close. Это не единая texture.

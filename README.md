@@ -363,3 +363,9 @@ Viewer получает последние RFB-кадры через одноп�
 `VELOX_VIDEO_TILES=1 VELOX_VIDEO_CANVAS=1` использует один GPUI Canvas вместо
 отдельных элементов плиток. В статусе `canvas`, P95 CPU paint и paint/с.
 Это подготовка к постоянной GPU-поверхности, не mutable texture.
+
+### Экспериментальная сборка mutable atlas
+
+`VELOX_VIDEO_TILES=1 VELOX_VIDEO_CANVAS=1 VELOX_VIDEO_MUTABLE=1 python3 scripts/gpui-mutable-atlas.py run --release`
+использует GPUI 0.2.2 с отдельным проверяемым патчем; обычный Cargo build
+не изменяется. Показатели A/U/R — операции областей атласа, не GPU present.

@@ -11,6 +11,8 @@ use std::time::Instant;
 pub(super) struct PaintTile {
     pub(super) rect: [u16; 4],
     pub(super) image: Arc<RenderImage>,
+    #[cfg(velox_mutable_atlas)]
+    pub(super) stable: Option<gpui::ImageId>,
 }
 
 /// Метрики CPU paint, не GPU upload/present. Живут только на UI thread.
@@ -18,6 +20,8 @@ pub(super) struct PaintStats {
     samples: Samples,
     calls: u64,
     errors: u64,
+    #[cfg(velox_mutable_atlas)]
+    atlas: [u64; 3],
 }
 
 impl Default for PaintStats {
@@ -26,6 +30,8 @@ impl Default for PaintStats {
             samples: Samples::new(),
             calls: 0,
             errors: 0,
+            #[cfg(velox_mutable_atlas)]
+            atlas: [0; 3],
         }
     }
 }
@@ -47,7 +53,15 @@ impl PaintStats {
             .unwrap_or_else(|| "—".into());
         let rate = std::mem::take(&mut self.calls) as f64 / elapsed.max(f64::EPSILON);
         let errors = std::mem::take(&mut self.errors);
-        format!(" · P95 {p95}мс · paint {rate:.0}/с err {errors}")
+        let status = format!(" · P95 {p95}мс · paint {rate:.0}/с err {errors}");
+        #[cfg(velox_mutable_atlas)]
+        {
+            let [allocated, updated, reused] = std::mem::take(&mut self.atlas);
+            if allocated + updated + reused > 0 {
+                return format!("{status} · A/U/R {allocated}/{updated}/{reused}");
+            }
+        }
+        status
     }
 }
 
@@ -82,6 +96,25 @@ pub(super) fn element(
                 let origin = [f32::from(bounds.origin.x), f32::from(bounds.origin.y)];
                 let mut errors = 0;
                 for tile in tiles {
+                    #[cfg(velox_mutable_atlas)]
+                    if let Some(stable) = tile.stable {
+                        match window.paint_video_image(
+                            tile_bounds(origin, scale, tile.rect),
+                            stable,
+                            tile.image,
+                        ) {
+                            Ok(kind) => {
+                                let index = match kind {
+                                    gpui::VideoImageStatus::Allocated => 0,
+                                    gpui::VideoImageStatus::Updated => 1,
+                                    gpui::VideoImageStatus::Reused => 2,
+                                };
+                                stats.borrow_mut().atlas[index] += 1;
+                            }
+                            Err(_) => errors += 1,
+                        }
+                        continue;
+                    }
                     if window
                         .paint_image(
                             tile_bounds(origin, scale, tile.rect),

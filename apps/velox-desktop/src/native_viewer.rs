@@ -291,7 +291,9 @@ impl NativeViewer {
                                 .unwrap_or_else(|| "—".into());
                             let viewer_fps = f64::from(viewer.viewer_frames) / elapsed;
                             let resolution_status = viewer.display.status((viewer.width, viewer.height));
-                            let video_mode = if viewer.canvas_video {
+                            let video_mode = if viewer.tiles.is_mutable() {
+                                "mutable"
+                            } else if viewer.canvas_video {
                                 "canvas"
                             } else if std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1") {
                                 "tiles"
@@ -337,7 +339,7 @@ impl NativeViewer {
             image: None,
             images_to_drop: Vec::new(),
             image_rendered: false,
-            tiles: video_tiles::Cache::default(),
+            tiles: video_tiles::Cache::new(),
             canvas_video: std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1")
                 && std::env::var("VELOX_VIDEO_CANVAS").as_deref() == Ok("1"),
             width: 0,

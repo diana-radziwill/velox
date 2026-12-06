@@ -12,6 +12,8 @@ struct Entry {
     source: Arc<Tile>,
     image: Arc<RenderImage>,
     rendered: bool,
+    #[cfg(velox_mutable_atlas)]
+    stable: gpui::ImageId,
 }
 
 /// Кэш единственного экрана. Отложенное освобождение ограничено
@@ -21,9 +23,39 @@ pub(super) struct Cache {
     entries: Vec<Entry>,
     retired: Vec<Arc<RenderImage>>,
     paint: Rc<RefCell<PaintStats>>,
+    #[cfg(velox_mutable_atlas)]
+    mutable: bool,
+    #[cfg(velox_mutable_atlas)]
+    retired_video: Vec<gpui::ImageId>,
 }
 
 impl Cache {
+    /// Создаёт кэш; mutable включается только в patched Canvas.
+    pub(super) fn new() -> Self {
+        #[cfg(velox_mutable_atlas)]
+        let cache = Self {
+            mutable: std::env::var("VELOX_VIDEO_MUTABLE").as_deref() == Ok("1")
+                && std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1")
+                && std::env::var("VELOX_VIDEO_CANVAS").as_deref() == Ok("1"),
+            ..Self::default()
+        };
+        #[cfg(not(velox_mutable_atlas))]
+        let cache = Self::default();
+        cache
+    }
+
+    /// Возвращает фактический выбор backend, а не только значение env.
+    pub(super) fn is_mutable(&self) -> bool {
+        #[cfg(velox_mutable_atlas)]
+        {
+            self.mutable
+        }
+        #[cfg(not(velox_mutable_atlas))]
+        {
+            false
+        }
+    }
+
     /// Переиспользует identity неизменившихся плиток, новые буферы забирает
     /// из reader без clone. Смена размера создаёт новые identity.
     pub(super) fn apply(&mut self, sources: Vec<Arc<Tile>>) -> Result<(), &'static str> {
@@ -36,6 +68,8 @@ impl Cache {
                     source,
                     image: Arc::clone(&entry.image),
                     rendered: entry.rendered,
+                    #[cfg(velox_mutable_atlas)]
+                    stable: entry.stable,
                 });
                 continue;
             }
@@ -43,13 +77,31 @@ impl Cache {
             let buffer =
                 RgbaImage::from_raw(u32::from(source.width), u32::from(source.height), pixels)
                     .ok_or("неверный BGRA размер плитки")?;
+            let image = Arc::new(RenderImage::new([Frame::new(buffer)]));
+            #[cfg(velox_mutable_atlas)]
+            let previous = self.entries.get(index).filter(|entry| {
+                self.mutable
+                    && geometry(&entry.source) == geometry(&source)
+            });
             next.push(Entry {
                 source,
-                image: Arc::new(RenderImage::new([Frame::new(buffer)])),
+                #[cfg(velox_mutable_atlas)]
+                stable: previous.map_or(image.id, |entry| entry.stable),
+                image,
+                #[cfg(velox_mutable_atlas)]
+                rendered: previous.is_some_and(|entry| entry.rendered),
+                #[cfg(not(velox_mutable_atlas))]
                 rendered: false,
             });
         }
         for (index, old) in self.entries.drain(..).enumerate() {
+            #[cfg(velox_mutable_atlas)]
+            if self.mutable {
+                if old.rendered && !next.get(index).is_some_and(|entry| entry.stable == old.stable) {
+                    self.retired_video.push(old.stable);
+                }
+                continue;
+            }
             if old.rendered
                 && !next
                     .get(index)
@@ -103,6 +155,8 @@ impl Cache {
                     entry.source.height,
                 ],
                 image: Arc::clone(&entry.image),
+                #[cfg(velox_mutable_atlas)]
+                stable: self.mutable.then_some(entry.stable),
             });
             // Как и у img, консервативно считаем переданное сцене изображение
             // использованным, даже если окно в итоге не было отрисовано.
@@ -124,6 +178,10 @@ impl Cache {
 
     /// Удаляет только ранее использованные atlas entries.
     pub(super) fn release_retired(&mut self, window: &mut Window) {
+        #[cfg(velox_mutable_atlas)]
+        for id in self.retired_video.drain(..) {
+            window.drop_video_image(id);
+        }
         for image in self.retired.drain(..) {
             if let Err(error) = window.drop_image(image) {
                 eprintln!("Velox Viewer: не удалось освободить GPU-плитку: {error}");
@@ -135,6 +193,11 @@ impl Cache {
     pub(super) fn close(&mut self, window: &mut Window) {
         for entry in self.entries.drain(..) {
             if entry.rendered {
+                #[cfg(velox_mutable_atlas)]
+                if self.mutable {
+                    self.retired_video.push(entry.stable);
+                    continue;
+                }
                 self.retired.push(entry.image);
             }
         }
@@ -142,10 +205,41 @@ impl Cache {
     }
 }
 
+/// Геометрия входит в identity GPU-области; при resize края меняются.
+#[cfg(velox_mutable_atlas)]
+fn geometry(tile: &Tile) -> [u16; 4] {
+    [tile.x, tile.y, tile.width, tile.height]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rfb::tiles::Tiles;
+
+    #[cfg(velox_mutable_atlas)]
+    #[test]
+    fn mutable_cache_keeps_stable_id_and_retires_changed_geometry() {
+        let mut source = Tiles::new(256, 256);
+        let pixels = vec![0; 256 * 256 * 4];
+        let mut cache = Cache {
+            mutable: true,
+            ..Cache::default()
+        };
+        cache.apply(source.snapshot(&pixels).0).unwrap();
+        let stable = cache.entries[0].stable;
+        let old_revision = cache.entries[0].image.id;
+        cache.entries[0].rendered = true;
+        source.mark([0, 0, 1, 1]);
+        cache.apply(source.snapshot(&pixels).0).unwrap();
+        assert_eq!(cache.entries[0].stable, stable);
+        assert_ne!(cache.entries[0].image.id, old_revision);
+        assert!(cache.entries[0].rendered);
+        assert!(cache.retired_video.is_empty());
+        let mut resized = Tiles::new(255, 256);
+        cache.apply(resized.snapshot(&vec![0; 255 * 256 * 4]).0).unwrap();
+        assert_ne!(cache.entries[0].stable, stable);
+        assert_eq!(cache.retired_video, [stable]);
+    }
 
     #[test]
     fn unchanged_image_is_reused_and_unrendered_updates_do_not_accumulate() {

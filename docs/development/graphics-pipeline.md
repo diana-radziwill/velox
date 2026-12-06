@@ -135,3 +135,24 @@ C95, RSS, швы и точность мыши. Реальный GPU не про�
 показывает get_or_insert_with с ключом RenderImage ID и frame index; paint_surface
 имеет cfg macos. Canvas не обновляет существующий atlas allocation: A3.2 требует
 расширения Linux renderer. Не использовать изменяемые данные за спиной кэша.
+
+## A3.2a — стабильные области атласа (trial)
+
+`python3 scripts/gpui-mutable-atlas.py run --release` готовит изолированный
+workspace в target из Cargo archive GPUI 0.2.2, проверяет SHA256 и контекстные
+якоря, сохраняет лицензию и исходный Cargo.lock. Патч добавляет явные
+paint_video_image / drop_video_image. Stable ID отдельно от immutable revision;
+валидируются BGRA, размеры до 256×256, соответствие геометрии и ключа. Повтор
+ревизии не загружает пиксели. При изменении ревизии обновляется та же область
+атласа. Перед записью/освобождением ждём предыдущий GPU sync point; staging
+flush остаётся в Blade. Освобождение удаляет pending uploads и откладывает
+уничтожение текстуры до sync. Это консервативный режим, возможен stall на GPU.
+Одна область на плитку, не единая mutable texture и не zero-copy. CPU snapshots
+и RenderImage ревизии остаются. `VELOX_VIDEO_TILES=1 VELOX_VIDEO_CANVAS=1
+VELOX_VIDEO_MUTABLE=1` вместе с patched build; без последней переменной Canvas.
+Обычная Cargo сборка не патчит GPUI. `mutable`, A/U/R — allocation/update/reuse
+вызовы за интервал, не число физических текстур или GPU completion.
+Проверить длительное видео, статичный экран, resize, переподключение, FPS,
+RAM/VRAM, err=0 и A близко к нулю при неизменной геометрии. CI не проверяет GPU.
+Исходная ревизия GPUI из .cargo_vcs_info: 69e2130295c2649963eb639fc70b4f2ee8ea1624
+(dirty); поэтому источник патча — опубликованный crate, не Git checkout.
