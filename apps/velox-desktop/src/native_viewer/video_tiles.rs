@@ -1,8 +1,11 @@
 //! Переиспользование неизменившихся GPUI RenderImage в плиточном Viewer.
 
+use super::video_canvas::{self, PaintStats, PaintTile};
 use crate::rfb::tiles::Tile;
 use gpui::{Div, ObjectFit, RenderImage, Window, div, img, prelude::*, px};
 use image::{Frame, RgbaImage};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 struct Entry {
@@ -17,6 +20,7 @@ struct Entry {
 pub(super) struct Cache {
     entries: Vec<Entry>,
     retired: Vec<Arc<RenderImage>>,
+    paint: Rc<RefCell<PaintStats>>,
 }
 
 impl Cache {
@@ -82,6 +86,40 @@ impl Cache {
             entry.rendered = true;
         }
         Some(panel)
+    }
+
+    /// Отдельный paint path: один layout element на весь framebuffer.
+    pub(super) fn canvas_element(&mut self, width: f32, height: f32, scale: f32) -> Option<Div> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let mut tiles = Vec::with_capacity(self.entries.len());
+        for entry in &mut self.entries {
+            tiles.push(PaintTile {
+                rect: [
+                    entry.source.x,
+                    entry.source.y,
+                    entry.source.width,
+                    entry.source.height,
+                ],
+                image: Arc::clone(&entry.image),
+            });
+            // Как и у img, консервативно считаем переданное сцене изображение
+            // использованным, даже если окно в итоге не было отрисовано.
+            entry.rendered = true;
+        }
+        Some(video_canvas::element(
+            width,
+            height,
+            scale,
+            tiles,
+            Rc::clone(&self.paint),
+        ))
+    }
+
+    /// Забирает статистику CPU paint за диагностический интервал.
+    pub(super) fn paint_status(&mut self, elapsed: f64) -> String {
+        self.paint.borrow_mut().finish(elapsed)
     }
 
     /// Удаляет только ранее использованные atlas entries.

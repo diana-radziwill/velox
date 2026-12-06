@@ -8,6 +8,7 @@ mod keyboard;
 mod language;
 mod metrics;
 mod side_mouse;
+mod video_canvas;
 mod video_tiles;
 mod wayland_input;
 
@@ -181,6 +182,7 @@ pub struct NativeViewer {
     images_to_drop: Vec<Arc<RenderImage>>,
     image_rendered: bool,
     tiles: video_tiles::Cache,
+    canvas_video: bool,
     width: u16,
     height: u16,
     buttons: u8,
@@ -289,16 +291,23 @@ impl NativeViewer {
                                 .unwrap_or_else(|| "—".into());
                             let viewer_fps = f64::from(viewer.viewer_frames) / elapsed;
                             let resolution_status = viewer.display.status((viewer.width, viewer.height));
-                            let video_mode = if std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1") {
+                            let video_mode = if viewer.canvas_video {
+                                "canvas"
+                            } else if std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1") {
                                 "tiles"
                             } else {
                                 "full"
+                            };
+                            let paint_status = if viewer.canvas_video {
+                                viewer.tiles.paint_status(elapsed)
+                            } else {
+                                String::new()
                             };
                             let process_memory = process_rss_mib()
                                 .map(|mib| format!(" · RAM {mib} МиБ"))
                                 .unwrap_or_default();
                             viewer.status = format!(
-                                "{}×{} · {video_mode} · RFB {:.0}/с · Viewer {:.0}/с · Q50/95/99 {}мс · C95 {}мс · Rx/clone {:.1}/{:.1} МиБ/с · drop {}{}{}",
+                                "{}×{} · {video_mode} · RFB {:.0}/с · Viewer {:.0}/с · Q50/95/99 {}мс · C95 {}мс · Rx/clone {:.1}/{:.1} МиБ/с · drop {}{}{}{paint_status}",
                                 viewer.width, viewer.height, source_fps, viewer_fps,
                                 delivery, copy, raw_rate, copy_rate, replaced, process_memory, resolution_status
                             );
@@ -329,6 +338,8 @@ impl NativeViewer {
             images_to_drop: Vec::new(),
             image_rendered: false,
             tiles: video_tiles::Cache::default(),
+            canvas_video: std::env::var("VELOX_VIDEO_TILES").as_deref() == Ok("1")
+                && std::env::var("VELOX_VIDEO_CANVAS").as_deref() == Ok("1"),
             width: 0,
             height: 0,
             buttons: 0,
@@ -1221,9 +1232,13 @@ impl Render for NativeViewer {
         self.sync_capture_indicator(cx);
         let image = self.image.clone();
         self.image_rendered = image.is_some();
-        let tiled = self
-            .tiles
-            .element(image_width, image_height, self.image_scale);
+        let tiled = if self.canvas_video {
+            self.tiles
+                .canvas_element(image_width, image_height, self.image_scale)
+        } else {
+            self.tiles
+                .element(image_width, image_height, self.image_scale)
+        };
         let title = self.title.clone();
         let mode = self.display.mode;
         let (fixed_w, fixed_h) = self.display.fixed_size();

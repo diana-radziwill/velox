@@ -237,3 +237,10 @@ RFB-reader запрашивает non-incremental кадр после факти
 Пока все пиксели нового framebuffer не получены, прежнее изображение остаётся
 видимым. После первого полного кадра продолжаются обычные dirty updates.
 Работает в full и tiles; не меняет Windows Display API или debounce.
+
+### Canvas trial (A3.1)
+
+В режиме `VELOX_VIDEO_TILES=1 VELOX_VIDEO_CANVAS=1` плитки отрисовываются
+через один Canvas и `Window::paint_image`. P95 и paint — CPU callback и его
+частота, не GPU present. Layout и ввод используют прежнюю область framebuffer.
+Атлас и immutable RenderImage сохраняются; mutable texture пока не реализована.

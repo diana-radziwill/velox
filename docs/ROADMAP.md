@@ -235,3 +235,7 @@ Guest Agent Connectivity Foundation подтверждён на Windows 11 / Oma
 - [ ] A2.2: opt-in плитки 256×256, копирование и RenderImage только для dirty tiles, latest snapshot без потери изменений при пропуске кадров. Проверить CI, геометрию, цвета, resize, швы и RSS/VRAM.
 
 - [ ] Исправление A2.2 resize: полный RFB refresh после DesktopSize/ExtendedDesktopSize, публикация только после покрытия всех пикселей. CI и ручная проверка без движения мыши.
+
+- [x] A2.2: плитки и полный refresh после resize проверены пользователем; в 1398×752 измерены 24/24 и 29/29 обновлений/с, clone 69.6 и 53.1 МиБ/с. Нет строгого A/B бенчмарка.
+- [ ] A3.1: один GPUI Canvas для плиток, прямой CPU paint и метрики; опционально, проверить на GPU.
+- [ ] A3.2: persistent mutable surface API Linux (в GPUI 0.2.2 paint_surface только macOS); отдельный backend patch с валидацией ресурсов и синхронизацией.

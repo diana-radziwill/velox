@@ -119,3 +119,19 @@ Fit/Pixel/Dynamic/fullscreen, курсор у границ, resize и переп
 MAX_PIXELS и освобождается после полного снимка. Full и tiles используют
 одинаковый механизм. Mock UnixStream тестирует оба pseudo-encoding, оба режима
 и частичный ответ без зависимости от мыши. Реальный QEMU/Windows требует проверки.
+
+## A3.1 — единая область видеорендеринга
+
+`VELOX_VIDEO_TILES=1 VELOX_VIDEO_CANVAS=1` использует один Canvas и прямые
+`Window::paint_image` вызовы вместо дерева div/img на каждую плитку. Координаты
+плиток вычисляются в logical pixels из общего origin и масштаба. Ввод, viewport,
+RFB, идентичность плиток и освобождение атласа не меняются. Режим `canvas` в
+диагностике; P95 — время CPU paint callback, paint — вызовы callback/с, err —
+число ошибок paint_image за интервал. Это не время GPU исполнения или present.
+Без CANVAS сохраняется плиточный путь; без TILES остаётся full. Сравнить FPS,
+C95, RSS, швы и точность мыши. Реальный GPU не проверен CI.
+
+[GPUI Window 0.2.2](https://docs.rs/gpui/0.2.2/src/gpui/window.rs.html#3129)
+показывает get_or_insert_with с ключом RenderImage ID и frame index; paint_surface
+имеет cfg macos. Canvas не обновляет существующий atlas allocation: A3.2 требует
+расширения Linux renderer. Не использовать изменяемые данные за спиной кэша.
