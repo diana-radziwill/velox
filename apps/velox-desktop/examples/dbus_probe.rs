@@ -60,11 +60,17 @@ impl Listener {
             && y >= 0
             && w > 0
             && h > 0
-            && state.frame.as_ref().is_none_or(|frame| !frame.contains(rect))
+            && state
+                .frame
+                .as_ref()
+                .is_none_or(|frame| !frame.contains(rect))
         {
             // Старый QEMU может прислать Update для новой поверхности до
             // Scanout. Не пытаемся угадать её размер по прямоугольнику.
-            let dimensions = state.frame.as_ref().map(|frame| (frame.width, frame.height));
+            let dimensions = state
+                .frame
+                .as_ref()
+                .map(|frame| (frame.width, frame.height));
             eprintln!(
                 "Resync: Update {rect:?}, framebuffer={dimensions:?}, stride={stride}, format={format:#010x}, bytes={}",
                 data.len()
@@ -169,7 +175,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         println!("D-Bus Display: {}x{} BGRA8", frame.width, frame.height);
                         println!(
                             "Scanout={} Update={} Rx={} bytes errors={} resync={} checksum={:016x}",
-                            state.scanouts, state.updates, state.bytes, state.errors, retries,
+                            state.scanouts,
+                            state.updates,
+                            state.bytes,
+                            state.errors,
+                            retries,
                             frame.checksum()
                         );
                         if let Some(path) = std::env::args_os().nth(1) {
