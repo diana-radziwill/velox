@@ -91,7 +91,11 @@ struct Desktop {
 
 impl Desktop {
     /// Создаёт окно, инициирует асинхронную загрузку и автообновление раз в 2 секунды.
-    fn new(cx: &mut Context<Self>, preferences: preferences::Preferences, warning: Option<String>) -> Self {
+    fn new(
+        cx: &mut Context<Self>,
+        preferences: preferences::Preferences,
+        warning: Option<String>,
+    ) -> Self {
         let desktop = Self {
             preferences_draft: preferences.clone(),
             preferences,
@@ -106,7 +110,10 @@ impl Desktop {
             auto_viewer: None,
             selected: None,
             clipboard: None,
-            message: warning.map_or_else(|| "Подключение к Velox Daemon…".into(), |error| format!("Настройки Desktop: {error}")),
+            message: warning.map_or_else(
+                || "Подключение к Velox Daemon…".into(),
+                |error| format!("Настройки Desktop: {error}"),
+            ),
             security_result: None,
             preflight_report: None,
             pending_secure_boot: None,
@@ -410,7 +417,10 @@ impl Desktop {
             let result = cx
                 .background_spawn(async move {
                     let socket = ipc::native_viewer_socket(&id)?;
-                    let viewer = rfb::Viewer::connect(Path::new(&socket), settings.video.effective().tiled())?;
+                    let viewer = rfb::Viewer::connect(
+                        Path::new(&socket),
+                        settings.video.effective().tiled(),
+                    )?;
                     let preference = native_viewer::display::preference::load(&id);
                     Ok::<_, String>((id, viewer, preference, settings))
                 })
@@ -466,7 +476,10 @@ impl Desktop {
             let result = cx
                 .background_spawn(async move {
                     let socket = ipc::native_viewer_socket(&id)?;
-                    let viewer = rfb::Viewer::connect(Path::new(&socket), settings.video.effective().tiled())?;
+                    let viewer = rfb::Viewer::connect(
+                        Path::new(&socket),
+                        settings.video.effective().tiled(),
+                    )?;
                     let preference = native_viewer::display::preference::load(&id);
                     Ok::<_, String>((id, viewer, preference, settings))
                 })
@@ -480,7 +493,13 @@ impl Desktop {
                             && this.page == Page::Viewer =>
                     {
                         let entity = cx.new(|cx| {
-                            native_viewer::NativeViewer::new(id.clone(), viewer, preference, settings, cx)
+                            native_viewer::NativeViewer::new(
+                                id.clone(),
+                                viewer,
+                                preference,
+                                settings,
+                                cx,
+                            )
                         });
                         this.embedded = Some((id, entity));
                         this.message = "Viewer подключён".into();

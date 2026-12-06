@@ -1,7 +1,10 @@
 //! Глобальная страница настроек Viewer и синхронизации языка.
 
 use super::{Page, theme::*};
-use crate::{Desktop, preferences::{self, VideoMode}};
+use crate::{
+    Desktop,
+    preferences::{self, VideoMode},
+};
 use gpui::{Context, Div, div, prelude::*, px, rgb};
 
 impl Desktop {
@@ -22,19 +25,23 @@ impl Desktop {
         self.keyboard_loading = true;
         self.keyboard_status = "Поиск клавиатур…".into();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async { preferences::keyboards() }).await;
+            let result = cx
+                .background_spawn(async { preferences::keyboards() })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.keyboard_loading = false;
                 match result {
                     Ok(devices) => {
                         this.keyboard_devices = devices;
-                        this.keyboard_status = "Выбери физическую клавиатуру для Language Sync".into();
+                        this.keyboard_status =
+                            "Выбери физическую клавиатуру для Language Sync".into();
                     }
                     Err(error) => this.keyboard_status = error,
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// Сначала сохраняет файл; только при успехе применяет снимок настроек.
@@ -54,13 +61,15 @@ impl Desktop {
                 match result {
                     Ok(()) => {
                         this.preferences = draft;
-                        this.message = "Настройки сохранены. Применятся при следующем открытии Viewer.".into();
+                        this.message =
+                            "Настройки сохранены. Применятся при следующем открытии Viewer.".into();
                     }
                     Err(error) => this.message = format!("Ошибка сохранения: {error}"),
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// Отдельные настройки приложения, доступные без выбранной машины.
@@ -75,9 +84,9 @@ impl Desktop {
             devices.push(name.clone());
         }
         let mut modes = div().flex().flex_wrap().gap_2();
-        for mode in VideoMode::ALL {
+        for (index, mode) in VideoMode::ALL.into_iter().enumerate() {
             modes = modes.child(button(
-                ("video-mode", mode.name()),
+                ("video-mode", index),
                 mode.name(),
                 if selected == mode { CYAN } else { TEXT },
                 !busy && mode.supported(),
@@ -89,16 +98,28 @@ impl Desktop {
             ));
         }
         let mut keys = div().flex().flex_col().items_start().gap_1().child(button(
-            "keyboard-off", "off", if keyboard.is_none() { CYAN } else { TEXT },
-            !busy, cx, |this, _, _, cx| {
+            "keyboard-off",
+            "off",
+            if keyboard.is_none() { CYAN } else { TEXT },
+            !busy,
+            cx,
+            |this, _, _, cx| {
                 this.preferences_draft.keyboard = None;
                 cx.notify();
             },
         ));
         for (index, name) in devices.into_iter().enumerate() {
-            let color = if keyboard.as_ref() == Some(&name) { CYAN } else { TEXT };
+            let color = if keyboard.as_ref() == Some(&name) {
+                CYAN
+            } else {
+                TEXT
+            };
             keys = keys.child(button(
-                ("layout-keyboard", index), name.clone(), color, !busy, cx,
+                ("layout-keyboard", index),
+                name.clone(),
+                color,
+                !busy,
+                cx,
                 move |this, _, _, cx| {
                     this.preferences_draft.keyboard = Some(name.clone());
                     cx.notify();

@@ -16,7 +16,11 @@ pub(crate) enum VideoMode {
 
 impl VideoMode {
     pub(crate) const ALL: [Self; 5] = [
-        Self::Full, Self::Tiles, Self::Canvas, Self::Mutable, Self::Surface,
+        Self::Full,
+        Self::Tiles,
+        Self::Canvas,
+        Self::Mutable,
+        Self::Surface,
     ];
 
     /// Стабильный идентификатор режима в конфигурации и UI.
@@ -65,7 +69,11 @@ impl Preferences {
     fn legacy() -> Self {
         let enabled = |name| std::env::var(name).as_deref() == Ok("1");
         let video = if std::env::var_os("VELOX_VIDEO_TILES").is_none() {
-            if cfg!(velox_mutable_atlas) { VideoMode::Surface } else { VideoMode::Canvas }
+            if cfg!(velox_mutable_atlas) {
+                VideoMode::Surface
+            } else {
+                VideoMode::Canvas
+            }
         } else if !enabled("VELOX_VIDEO_TILES") {
             VideoMode::Full
         } else if !enabled("VELOX_VIDEO_CANVAS") {
@@ -79,7 +87,9 @@ impl Preferences {
         };
         Self {
             video,
-            keyboard: std::env::var("VELOX_LAYOUT_KEYBOARD").ok().filter(|name| valid_keyboard(name)),
+            keyboard: std::env::var("VELOX_LAYOUT_KEYBOARD")
+                .ok()
+                .filter(|name| valid_keyboard(name)),
         }
     }
 
@@ -89,14 +99,20 @@ impl Preferences {
         if value["version"].as_u64() != Some(1) {
             return Err("Неизвестная версия настроек Desktop".into());
         }
-        let video = VideoMode::ALL.into_iter()
+        let video = VideoMode::ALL
+            .into_iter()
             .find(|mode| value["video"].as_str() == Some(mode.name()))
             .ok_or("Неизвестный видеорежим")?;
         let keyboard = if value["keyboard"].is_null() {
             None
         } else {
-            Some(value["keyboard"].as_str().filter(|name| valid_keyboard(name))
-                .ok_or("Недопустимое имя клавиатуры")?.to_owned())
+            Some(
+                value["keyboard"]
+                    .as_str()
+                    .filter(|name| valid_keyboard(name))
+                    .ok_or("Недопустимое имя клавиатуры")?
+                    .to_owned(),
+            )
         };
         Ok(Self { video, keyboard })
     }
@@ -145,15 +161,24 @@ fn path() -> Result<PathBuf, String> {
 
 /// Только допустимые имена устройств Hyprland, без аргументов команд.
 pub(crate) fn valid_keyboard(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 200
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    !name.is_empty()
+        && name.len() <= 200
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// Извлекает уникальные имена без автоматического выбора виртуального устройства.
 fn keyboard_names(value: &Value) -> Result<Vec<String>, String> {
-    let devices = value["keyboards"].as_array().ok_or("Нет списка клавиатур")?;
-    let mut names: Vec<_> = devices.iter().filter_map(|device| device["name"].as_str())
-        .filter(|name| valid_keyboard(name)).map(str::to_owned).collect();
+    let devices = value["keyboards"]
+        .as_array()
+        .ok_or("Нет списка клавиатур")?;
+    let mut names: Vec<_> = devices
+        .iter()
+        .filter_map(|device| device["name"].as_str())
+        .filter(|name| valid_keyboard(name))
+        .map(str::to_owned)
+        .collect();
     names.sort();
     names.dedup();
     Ok(names)
@@ -163,7 +188,8 @@ fn keyboard_names(value: &Value) -> Result<Vec<String>, String> {
 pub(crate) fn keyboards() -> Result<Vec<String>, String> {
     let output = Command::new("timeout")
         .args(["--kill-after=1s", "2s", "hyprctl", "-j", "devices"])
-        .output().map_err(|error| error.to_string())?;
+        .output()
+        .map_err(|error| error.to_string())?;
     if !output.status.success() {
         return Err("Не удалось получить клавиатуры Hyprland".into());
     }
@@ -178,27 +204,47 @@ mod tests {
     #[test]
     fn settings_round_trip_and_validate() {
         for video in VideoMode::ALL {
-            let value = Preferences { video, keyboard: Some("sonix-draconic".into()) };
+            let value = Preferences {
+                video,
+                keyboard: Some("sonix-draconic".into()),
+            };
             assert_eq!(Preferences::decode(&value.encode()), Ok(value));
         }
         assert!(Preferences::decode(r#"{"version":1,"video":"bad"}"#).is_err());
-        assert!(Preferences::decode(r#"{"version":1,"video":"full","keyboard":"-- bad"}"#).is_err());
-        assert_eq!(VideoMode::Surface.effective(), if cfg!(velox_mutable_atlas) { VideoMode::Surface } else { VideoMode::Canvas });
+        assert!(
+            Preferences::decode(r#"{"version":1,"video":"full","keyboard":"-- bad"}"#).is_err()
+        );
+        assert_eq!(
+            VideoMode::Surface.effective(),
+            if cfg!(velox_mutable_atlas) {
+                VideoMode::Surface
+            } else {
+                VideoMode::Canvas
+            }
+        );
     }
 
     #[test]
     fn devices_are_sorted_valid_and_unique() {
-        let value = json!({"keyboards":[{"name":"z"},{"name":"a"},{"name":"a"},{"name":"bad name"}]});
+        let value =
+            json!({"keyboards":[{"name":"z"},{"name":"a"},{"name":"a"},{"name":"bad name"}]});
         assert_eq!(keyboard_names(&value).unwrap(), ["a", "z"]);
     }
 
     #[test]
     fn atomic_save_round_trip() {
-        let dir = std::env::temp_dir().join(format!("velox-preferences-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("velox-preferences-test-{}", std::process::id()));
         let path = dir.join("desktop.json");
-        let value = Preferences { video: VideoMode::Surface, keyboard: None };
+        let value = Preferences {
+            video: VideoMode::Surface,
+            keyboard: None,
+        };
         value.save_to(&path).unwrap();
-        assert_eq!(Preferences::decode(&std::fs::read_to_string(&path).unwrap()), Ok(value));
+        assert_eq!(
+            Preferences::decode(&std::fs::read_to_string(&path).unwrap()),
+            Ok(value)
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

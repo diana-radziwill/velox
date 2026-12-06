@@ -1,7 +1,7 @@
 //! Компактная оболочка Desktop. Состояние и IPC остаются в Desktop.
 pub(crate) mod capture;
-mod settings;
 mod preferences;
+mod settings;
 pub(crate) mod theme;
 
 use crate::{Desktop, ipc, vm_state};
@@ -176,7 +176,11 @@ impl Desktop {
             .child(button(
                 "preferences",
                 "preferences",
-                if self.page == Page::Preferences { CYAN } else { MUTED },
+                if self.page == Page::Preferences {
+                    CYAN
+                } else {
+                    MUTED
+                },
                 !busy,
                 cx,
                 |this, _, _, cx| {
