@@ -181,3 +181,17 @@ Viewer. Сохранённое значение не теряется в обы�
 Canvas. При первом запуске без файла возможен импорт старых env; по умолчанию
 surface для patched build и canvas для обычного. Патч GPUI остаётся
 воспроизводимым; команда build позволяет запускать готовый Rust binary напрямую.
+
+## A4.1 — проверка QEMU D-Bus Display
+
+Изолированный Rust example dbus_probe использует уже закреплённый zbus
+5.19.0 с p2p. QEMU запускается отдельно через dbus-run-session, без дисков,
+сети, KVM и пользовательского демона. Console_0.RegisterListener получает
+Unix FD, обратный канал peer-to-peer экспортирует Listener; принимаем Scanout
+и Update, проверяем signed coordinates, размеры, stride, Pixman XRGB/ARGB8888
+и длину. CPU буфер плотный BGRA8. Выводятся счётчики и checksum, опционально
+PPM. Получение первого Scanout обязательно; Update зависит от активности
+гостевого экрана и не является обязательным для успешного smoke.
+Нет SHM/DMA-BUF или новых возможностей ввода. Приватная шина нужна только
+для smoke; для production предпочтителен QMP add_client с передачей FD,
+чтобы не смешивать ВМ под org.qemu. См. https://www.qemu.org/docs/master/interop/dbus-display.html.

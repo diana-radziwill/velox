@@ -7,6 +7,7 @@ on:
       - "apps/velox-desktop/**"
       - ".github/workflows/desktop.yml"
       - "scripts/gpui-mutable-atlas.py"
+      - "scripts/dbus-display-smoke.sh"
   workflow_dispatch:
 
 # Для каждого нового коммита оставляем только актуальную сборку ветки.
@@ -34,6 +35,8 @@ jobs:
       - run: cargo fmt --manifest-path apps/velox-desktop/Cargo.toml -- --check
       - run: cargo check --manifest-path apps/velox-desktop/Cargo.toml
       - run: cargo test --manifest-path apps/velox-desktop/Cargo.toml
+      - name: Test D-Bus framebuffer
+        run: cargo test --locked --manifest-path apps/velox-desktop/Cargo.toml --example dbus_probe
       - name: Check experimental mutable atlas
         run: python3 scripts/gpui-mutable-atlas.py check
       - name: Test experimental mutable atlas

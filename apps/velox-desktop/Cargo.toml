@@ -18,6 +18,9 @@ wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
+[dev-dependencies]
+zbus = { version = "=5.19.0", features = ["p2p"] }
+
 [profile.dev]
 debug = 1
 

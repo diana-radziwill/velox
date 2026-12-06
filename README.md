@@ -386,3 +386,12 @@ RFB сохраняются. S/U/R — allocation/update/reuse, не GPU present.
 Обычная сборка использует canvas fallback для mutable/surface. Сборка с патчем:
 `python3 scripts/gpui-mutable-atlas.py build --release`, затем напрямую
 `./apps/velox-desktop/target/release/velox-desktop` (Python при запуске не нужен).
+
+### A4.1 — QEMU D-Bus Display smoke
+
+`bash scripts/dbus-display-smoke.sh /tmp/velox-dbus.ppm` запускает отдельный
+QEMU TCG без дисков и сети в приватной D-Bus-сессии, получает Scanout/Update
+через Rust zbus и сохраняет последний кадр. Рабочие ВМ и демон не меняются.
+Нужны qemu-system-x86_64 с display dbus, dbus-run-session и timeout.
+CI компилирует пример и проверяет stride/границы/формат; реальный QEMU
+проверяется отдельно. SHM, DMA-BUF и интеграция Viewer ещё не реализованы.

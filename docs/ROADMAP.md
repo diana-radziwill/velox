@@ -249,3 +249,7 @@ Guest Agent Connectivity Foundation подтверждён на Windows 11 / Oma
 - [x] A3.2b: Surface подтверждён пользователем, чёрные полосы исчезли; 1292×726, S/U/R 0/254/178, RAM 138 МиБ, VRAM 107 МиБ, P95 paint 0.26 мс (одиночный снимок).
 - [ ] Глобальные Desktop preferences: выбор видеорежима и клавиатуры, сохранение XDG, применение при открытии Viewer; сборка отделена от запуска. Проверить UI и Language Sync.
 - [ ] Убрать Python из build pipeline после закрепления поддерживаемой версии GPUI patch/fork; сейчас Python только при подготовке сборки.
+
+- [ ] A4.1: изолированный D-Bus Display probe, Scanout/Update, BGRA validation, CI и фактический smoke на QEMU без дисков. Рабочий RFB не изменён.
+- [ ] A4.2: приватный per-VM D-Bus transport (предпочтительно p2p QMP FD), выбор в UI, общий framebuffer pipeline; RFB fallback и ввод.
+- [ ] A4.3: Unix.Map, shared memory lifetime и метрики; затем DMA-BUF.
