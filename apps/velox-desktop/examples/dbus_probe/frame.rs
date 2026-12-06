@@ -57,6 +57,19 @@ impl Framebuffer {
         Ok(frame)
     }
 
+    /// Проверяет геометрию обновления относительно последнего Scanout.
+    pub(super) fn contains(&self, rect: [i32; 4]) -> bool {
+        let [x, y, w, h] = rect;
+        x >= 0
+            && y >= 0
+            && w > 0
+            && h > 0
+            && x.checked_add(w)
+                .is_some_and(|right| right as u32 <= self.width)
+            && y.checked_add(h)
+                .is_some_and(|bottom| bottom as u32 <= self.height)
+    }
+
     /// Не изменяет ни одного пикселя при ошибке границ или длины.
     pub(super) fn update(
         &mut self,
@@ -65,18 +78,10 @@ impl Framebuffer {
         format: u32,
         data: &[u8],
     ) -> Result<(), &'static str> {
-        let [x, y, w, h] = rect;
-        if x < 0
-            || y < 0
-            || w <= 0
-            || h <= 0
-            || x.checked_add(w)
-                .is_none_or(|right| right as u32 > self.width)
-            || y.checked_add(h)
-                .is_none_or(|bottom| bottom as u32 > self.height)
-        {
+        if !self.contains(rect) {
             return Err("прямоугольник за пределами framebuffer");
         }
+        let [x, y, w, h] = rect;
         let (row, stride) = layout(w as u32, h as u32, stride, format, data.len())?;
         for iy in 0..h as usize {
             let offset = ((y as usize + iy) * self.width as usize + x as usize) * 4;

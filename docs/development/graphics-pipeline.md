@@ -195,3 +195,16 @@ PPM. Получение первого Scanout обязательно; Update з
 Нет SHM/DMA-BUF или новых возможностей ввода. Приватная шина нужна только
 для smoke; для production предпочтителен QMP add_client с передачей FD,
 чтобы не смешивать ВМ под org.qemu. См. https://www.qemu.org/docs/master/interop/dbus-display.html.
+
+### A4.1: восстановление после несогласованного Update
+
+На реальном QEMU получен Update вне последнего Scanout. Известный upstream
+дефект `ui/dbus: send a Scanout before the first Update of a new surface`
+может объяснять ошибку при смене режима VGA. Probe не расширяет framebuffer
+по dirty rectangle: аннулирует кадр, закрывает listener и подключается заново
+(до пяти попыток, отдельное состояние), ждёт стабильный Scanout. Ошибки
+формата и payload внутри допустимых границ остаются фатальными. Лог включает
+версию QEMU, размеры, stride, Pixman format и число resync. Это обход для
+smoke, не доказательство корректности всех resize в старом QEMU: обновление
+в пределах старой геометрии может быть неотличимо от обычного Update.
+Production transport требует исправленного QEMU или надёжной ресинхронизации.

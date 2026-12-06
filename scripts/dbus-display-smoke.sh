@@ -17,6 +17,7 @@ if ! qemu-system-x86_64 -display help | grep -qw dbus; then
     exit 1
 fi
 
+qemu-system-x86_64 --version
 qemu-system-x86_64 -machine q35 -accel tcg -m 128 -smp 1 \
     -nodefaults -device VGA -nic none -no-reboot \
     -display dbus,gl=off -monitor none -serial none &
@@ -27,7 +28,7 @@ cleanup() {
 }
 trap cleanup EXIT
 if [[ -n "${2:-}" ]]; then
-    timeout 25s "$binary" "$2"
+    timeout 40s "$binary" "$2"
 else
-    timeout 25s "$binary"
+    timeout 40s "$binary"
 fi

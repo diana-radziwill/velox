@@ -21,6 +21,7 @@ struct State {
     updates: u64,
     bytes: u64,
     errors: u64,
+    resync: bool,
 }
 
 struct Listener(Arc<Mutex<State>>);
@@ -30,6 +31,10 @@ impl Listener {
     /// Принимает полный кадр и заменяет размер только после валидации.
     fn scanout(&mut self, width: u32, height: u32, stride: u32, format: u32, data: Vec<u8>) {
         let mut state = self.0.lock().unwrap();
+        eprintln!(
+            "Scanout: {width}x{height} stride={stride} format={format:#010x} bytes={}",
+            data.len()
+        );
         match Framebuffer::new(width, height, stride, format, &data) {
             Ok(frame) => {
                 state.frame = Some(frame);
@@ -47,11 +52,32 @@ impl Listener {
     #[allow(clippy::too_many_arguments)]
     fn update(&mut self, x: i32, y: i32, w: i32, h: i32, stride: u32, format: u32, data: Vec<u8>) {
         let mut state = self.0.lock().unwrap();
+        if state.resync {
+            return;
+        }
+        let rect = [x, y, w, h];
+        if x >= 0
+            && y >= 0
+            && w > 0
+            && h > 0
+            && state.frame.as_ref().is_none_or(|frame| !frame.contains(rect))
+        {
+            // Старый QEMU может прислать Update для новой поверхности до
+            // Scanout. Не пытаемся угадать её размер по прямоугольнику.
+            let dimensions = state.frame.as_ref().map(|frame| (frame.width, frame.height));
+            eprintln!(
+                "Resync: Update {rect:?}, framebuffer={dimensions:?}, stride={stride}, format={format:#010x}, bytes={}",
+                data.len()
+            );
+            state.frame = None;
+            state.resync = true;
+            return;
+        }
         let result = state
             .frame
             .as_mut()
             .ok_or("Update до Scanout")
-            .and_then(|frame| frame.update([x, y, w, h], stride, format, &data));
+            .and_then(|frame| frame.update(rect, stride, format, &data));
         match result {
             Ok(()) => {
                 state.updates += 1;
@@ -59,7 +85,10 @@ impl Listener {
             }
             Err(error) => {
                 state.errors += 1;
-                eprintln!("Update: {error}");
+                eprintln!(
+                    "Update {rect:?}: {error}; stride={stride}, format={format:#010x}, bytes={}",
+                    data.len()
+                );
             }
         }
     }
@@ -90,61 +119,109 @@ fn connect(
     let (remote, local) = UnixStream::pair()?;
     console.call::<_, _, ()>("RegisterListener", &(Fd::from(&remote),))?;
     drop(remote);
-    Ok(Builder::unix_stream(local)
+    Ok(Builder::async_io_unix_stream(local)
         .p2p()
         .serve_at(LISTENER, Listener(state))?
         .build()?)
 }
 
-/// Проверяет, что пришёл настоящий кадр, а не только D-Bus introspection.
+/// Проверяет настоящий кадр; при несовпадении геометрии открывает новый listener.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bus = Connection::session()?;
-    let state = Arc::new(Mutex::new(State::default()));
     let deadline = Instant::now() + Duration::from_secs(8);
-    let listener = loop {
-        match connect(&bus, Arc::clone(&state)) {
-            Ok(connection) => break connection,
-            Err(error) if Instant::now() < deadline => {
-                eprintln!("Ожидание QEMU: {error}");
-                thread::sleep(Duration::from_millis(250));
+    let mut retries = 0;
+    for attempt in 1..=5 {
+        // Отдельное состояние на каждое подключение: старые callbacks не
+        // могут испортить новый framebuffer даже при задержке disconnect.
+        let state = Arc::new(Mutex::new(State::default()));
+        let listener = loop {
+            match connect(&bus, Arc::clone(&state)) {
+                Ok(connection) => break connection,
+                Err(error) if Instant::now() < deadline => {
+                    eprintln!("Ожидание QEMU: {error}");
+                    thread::sleep(Duration::from_millis(250));
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
+        };
+        let started = Instant::now();
+        let mut stable_since = None;
+        let mut last_scanouts = 0;
+        loop {
+            {
+                let state = state.lock().unwrap();
+                if state.errors != 0 {
+                    return Err("QEMU прислал неподдерживаемый или некорректный кадр".into());
+                }
+                if state.resync {
+                    break;
+                }
+                if state.frame.is_some() && state.scanouts > 0 {
+                    if stable_since.is_none() || last_scanouts != state.scanouts {
+                        stable_since = Some(Instant::now());
+                        last_scanouts = state.scanouts;
+                    }
+                    let stable = stable_since.unwrap().elapsed();
+                    if stable >= Duration::from_secs(2)
+                        || (stable >= Duration::from_millis(750) && state.updates > 0)
+                    {
+                        let frame = state.frame.as_ref().unwrap();
+                        println!("D-Bus Display: {}x{} BGRA8", frame.width, frame.height);
+                        println!(
+                            "Scanout={} Update={} Rx={} bytes errors={} resync={} checksum={:016x}",
+                            state.scanouts, state.updates, state.bytes, state.errors, retries,
+                            frame.checksum()
+                        );
+                        if let Some(path) = std::env::args_os().nth(1) {
+                            frame.write_ppm(std::path::Path::new(&path))?;
+                        }
+                        return Ok(());
+                    }
+                } else {
+                    stable_since = None;
+                }
+            }
+            if started.elapsed() >= Duration::from_secs(5) {
+                return Err("Не получен стабильный Scanout".into());
+            }
+            thread::sleep(Duration::from_millis(50));
         }
-    };
-    let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
+        drop(listener);
+        retries += 1;
+        eprintln!("Переподключение D-Bus после смены поверхности ({attempt}/5)");
+        thread::sleep(Duration::from_millis(350));
+    }
+    Err("Не удалось восстановить согласованный Scanout после пяти попыток".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resize_without_scanout_requests_resync_and_invalidates_old_frame() {
+        let state = Arc::new(Mutex::new(State::default()));
+        let mut listener = Listener(Arc::clone(&state));
+        listener.scanout(1, 1, 4, 0x2002_0888, vec![0; 4]);
+        listener.update(0, 0, 2, 1, 8, 0x2002_0888, vec![0; 8]);
         {
             let state = state.lock().unwrap();
-            if state.errors != 0 {
-                return Err("QEMU прислал неподдерживаемый или некорректный кадр".into());
-            }
-            if state.frame.is_some() && state.scanouts > 0 && state.updates > 0 {
-                break;
-            }
+            assert!(state.resync);
+            assert!(state.frame.is_none());
+            assert_eq!(state.errors, 0);
         }
-        if Instant::now() >= deadline {
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
+        listener.update(0, 0, 1, 1, 4, 0x2002_0888, vec![0; 4]);
+        assert_eq!(state.lock().unwrap().updates, 0);
     }
-    let state = state.lock().unwrap();
-    let frame = state.frame.as_ref().ok_or("Не получен Scanout")?;
-    if state.errors != 0 || state.scanouts == 0 {
-        return Err("D-Bus display validation failed".into());
+
+    #[test]
+    fn malformed_payload_is_not_treated_as_resize() {
+        let state = Arc::new(Mutex::new(State::default()));
+        let mut listener = Listener(Arc::clone(&state));
+        listener.scanout(1, 1, 4, 0x2002_0888, vec![0; 4]);
+        listener.update(0, 0, 1, 1, 4, 0x2002_0888, vec![0; 3]);
+        let state = state.lock().unwrap();
+        assert_eq!(state.errors, 1);
+        assert!(!state.resync);
     }
-    println!("D-Bus Display: {}x{} BGRA8", frame.width, frame.height);
-    println!(
-        "Scanout={} Update={} Rx={} bytes errors={} checksum={:016x}",
-        state.scanouts,
-        state.updates,
-        state.bytes,
-        state.errors,
-        frame.checksum()
-    );
-    if let Some(path) = std::env::args_os().nth(1) {
-        frame.write_ppm(std::path::Path::new(&path))?;
-    }
-    drop(state);
-    drop(listener);
-    Ok(())
 }

@@ -253,3 +253,5 @@ Guest Agent Connectivity Foundation подтверждён на Windows 11 / Oma
 - [ ] A4.1: изолированный D-Bus Display probe, Scanout/Update, BGRA validation, CI и фактический smoke на QEMU без дисков. Рабочий RFB не изменён.
 - [ ] A4.2: приватный per-VM D-Bus transport (предпочтительно p2p QMP FD), выбор в UI, общий framebuffer pipeline; RFB fallback и ввод.
 - [ ] A4.3: Unix.Map, shared memory lifetime и метрики; затем DMA-BUF.
+
+- [ ] A4.1 smoke: проверить повторное подключение при Update вне Scanout (возможный upstream QEMU resize bug), лог версии и геометрии. До подтверждения не интегрировать в основной Viewer.
