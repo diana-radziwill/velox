@@ -1,0 +1,73 @@
+# Аудит графического тракта Velox
+
+База: `04274b2ebd3a0c6dd0e8b492d3ca909e3f43f614`. Статический аудит,
+не профиль реального GPU. Desktop закрепляет GPUI 0.2.2.
+
+## Текущий путь
+
+Windows / viogpudo → QEMU VirtIO 2D → VNC Raw BGRX через приватный Unix socket →
+RFB reader → BGRA framebuffer → однопозиционный слот Event → GPUI RenderImage →
+атлас → композитор. Ввод использует отдельный writer и QMP для боковых кнопок;
+VGP, Dynamic Display и Language Sync остаются независимыми.
+
+- До изменения: промежуточный Vec на rectangle; read_exact для каждой строки,
+  копирование каждого пикселя с нормализацией X в A=255. Теперь чтение сразу в
+  нужную строку framebuffer и отдельный проход только по alpha.
+- Полный clone BGRA остаётся на каждый изменившийся FramebufferUpdate, даже
+  когда изменился небольшой регион; при Full HD это 7.91 МиБ на кадр,
+  около 475 МиБ/с при 60 обновлениях/с. Это расчёт, не измерение.
+- Слот заменяет старое событие новым. Публикация полной копии до слота означает,
+  что даже заменённые кадры требуют clone. Смена размера перевыделяет framebuffer.
+- Опрос Viewer каждые 16 мс, RenderImage создаётся из Vec через RgbaImage и
+  ImageFrame без PNG. Window::drop_image освобождает старые atlas entries в
+  render; при закрытии embedded Viewer список также очищается. Не удалять эту
+  защиту от роста памяти. Список отложенных изображений потенциально растёт
+  при задержке render; отдельно исследовать ограничение.
+- GPUI [Window 0.2.2](https://docs.rs/gpui/0.2.2/src/gpui/window.rs.html)
+  использует атлас для image paint. Точное число внутренних staging-копий,
+  GPU allocation и present latency на реальной машине пока неизвестно.
+- RSS читается в UI-задаче; вынести из UI вместе с системными измерениями.
+  Дискретная очередь ввода mpsc::channel не ограничена; отдельный этап с
+  гарантированным release при переполнении, не менять в графическом trial.
+
+## Диагностика
+
+В текущем заголовке: RFB — полученные обновления/с; Viewer — принятые изображения/с,
+не частота физического экрана. Q50/95/99 — задержка публикация → получение в UI;
+C95 — время clone среди принятых кадров; Rx/clone — payload Raw и bytes clone
+в МиБ/с, включая заменённые кадры; drop — замены непрочитанных кадров в слоте.
+Счётчики независимо атомарны, поэтому границы интервалов приблизительны.
+Нет измерения GPU upload, present, input-to-photon, VRAM или полной задержки от
+гостевого приложения. Выборки ограничены 128 за интервал, при пустом интервале —.
+
+Сравнивать base и trial в release, одинаковый размер, 30–60 с каждого сценария:
+статичный рабочий стол, прокрутка, перемещение окна, воспроизведение видео,
+смена разрешения. Проверить цвета, resize, ввод, отсутствие роста RSS.
+Не выдавать CI за GPU benchmark.
+
+## Последующие этапы
+
+1. Измерить reader/queue/texture upload/present и frame pacing; ограничить
+   lifetime ожидающих atlas entries. Рассмотреть повторное использование
+   CPU буферов и устранение clone для заведомо непринятых кадров без потери
+   partial updates.
+2. QEMU [D-Bus Display](https://www.qemu.org/docs/master/interop/dbus-display.html):
+   выяснить capabilities реальной версии, Scanout/Update, Unix shared map и
+   DMA-BUF. Сначала безопасный прототип отдельного транспорта, приватный
+   endpoint, проверка размеров, stride, offsets, fd lifecycle и dirty regions.
+   RFB сохраняется; не смешивать транспорт и input/guest integration.
+3. Изучить устойчивый mutable texture API для GPUI: малый патч renderer при
+   отсутствии upstream API, полная загрузка при resize, partial uploads,
+   fences и bounded in-flight resources. DMA-BUF import только после проверки
+   format/modifier/device и синхронизации, не обещать zero-copy заранее.
+4. Независимая гостевая 3D: [QEMU VirtIO GPU](https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html)
+   имеет virglrenderer (OpenGL/Venus Vulkan) и rutabaga/gfxstream backend.
+   Это не Windows DirectX driver. [viogpu3d PR #943](https://github.com/virtio-win/kvm-guest-drivers-windows/pull/943)
+   экспериментальный, не подменять им подписанный viogpudo рабочей ВМ.
+   Проверить реальную модель GPU и host drivers; VFIO, SR-IOV, mdev только
+   при поддержке оборудования и соответствующих драйверов.
+5. Для общего vGPU исследовать переиспользование гостевого стека до создания
+   собственного. [WDDM architecture](https://learn.microsoft.com/windows-hardware/drivers/display/windows-vista-and-later-display-driver-model-architecture):
+   KMD/UMD, ресурсы, очереди, fences, планирование, paging, reset и D3D DDI.
+   [Подписание](https://learn.microsoft.com/windows-hardware/drivers/dashboard/driver-signing-offerings)
+   и лицензии — критерии выбора. Secure Boot рабочей ВМ не менять.

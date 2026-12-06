@@ -92,13 +92,30 @@ impl KeyboardWrites {
     }
 }
 
+/// Накопительные счётчики видеотранспорта, без хранения содержимого кадров.
+#[derive(Default)]
+struct VideoCounters {
+    received: AtomicU64,
+    replaced: AtomicU64,
+    raw_bytes: AtomicU64,
+    copied_bytes: AtomicU64,
+}
+
+/// Снимок счётчиков для расчёта скоростей вне RFB-reader.
+#[derive(Clone, Copy, Default)]
+pub struct VideoSnapshot {
+    pub received: u64,
+    pub replaced: u64,
+    pub raw_bytes: u64,
+    pub copied_bytes: u64,
+}
+
 /// Подключение с управляемым жизненным циклом.
 /// Все обращения к Unix-сокету выполняются на отдельных потоках.
 pub struct Viewer {
     /// Одно место под последний кадр; устаревшие кадры не накапливаются.
     events: Arc<Mutex<Option<Event>>>,
-    /// Число RFB обновлений с изменившимися прямоугольниками.
-    received_frames: Arc<AtomicU64>,
+    video: Arc<VideoCounters>,
 
     /// Сервер подтвердил поддержку QEMU extended keyboard -258.
     extended_keyboard: Arc<std::sync::atomic::AtomicBool>,
@@ -132,8 +149,8 @@ impl Viewer {
         let pointer = Arc::new(Mutex::new(None));
         let events = Arc::new(Mutex::new(None));
         let producer = Arc::clone(&events);
-        let received_frames = Arc::new(AtomicU64::new(0));
-        let received_counter = Arc::clone(&received_frames);
+        let video = Arc::new(VideoCounters::default());
+        let reader_video = Arc::clone(&video);
         let extended_keyboard = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reader_extended_keyboard = Arc::clone(&extended_keyboard);
         let input_writer = Arc::clone(&writer);
@@ -148,7 +165,7 @@ impl Viewer {
                 socket,
                 &writer,
                 &producer,
-                &received_counter,
+                &reader_video,
                 &reader_extended_keyboard,
                 width,
                 height,
@@ -158,7 +175,7 @@ impl Viewer {
         });
         Ok(Self {
             events,
-            received_frames,
+            video,
             extended_keyboard,
             input: input_tx,
             keyboard_writes,
@@ -172,9 +189,14 @@ impl Viewer {
         self.events.lock().ok()?.take()
     }
 
-    /// Возвращает число обновлений, принятых RFB-reader с начала сессии.
-    pub fn received_frames(&self) -> u64 {
-        self.received_frames.load(Ordering::Relaxed)
+    /// Возвращает приблизительно согласованный диагностический снимок.
+    pub fn video_snapshot(&self) -> VideoSnapshot {
+        VideoSnapshot {
+            received: self.video.received.load(Ordering::Relaxed),
+            replaced: self.video.replaced.load(Ordering::Relaxed),
+            raw_bytes: self.video.raw_bytes.load(Ordering::Relaxed),
+            copied_bytes: self.video.copied_bytes.load(Ordering::Relaxed),
+        }
     }
 
     /// Успешные записи down/up и ошибки записи/очереди клавиатуры.
@@ -251,15 +273,42 @@ fn protocol_error(message: &'static str) -> io::Error {
 }
 
 /// Сохраняет только последнее событие; блокировка на очень короткое время.
-fn publish(slot: &Mutex<Option<Event>>, event: Event) {
+fn publish(slot: &Mutex<Option<Event>>, event: Event) -> bool {
     if let Ok(mut latest) = slot.lock() {
+        let replaced = matches!(&*latest, Some(Event::Frame(_)))
+            && matches!(&event, Event::Frame(_));
         *latest = Some(event);
+        replaced
+    } else {
+        false
     }
 }
 
-/// Преобразует BGRX в BGRA, сохраняя порядок каналов для GPUI.
-fn bgrx_to_bgra(pixel: &[u8]) -> [u8; 4] {
-    [pixel[0], pixel[1], pixel[2], 255]
+/// Читает Raw-прямоугольник непосредственно в строки framebuffer.
+fn read_raw_rectangle(
+    reader: &mut impl Read,
+    bgra: &mut [u8],
+    width: u16,
+    rect: [u16; 4],
+) -> io::Result<()> {
+    let [x, y, rw, rh] = rect;
+    let stride = usize::from(width) * 4;
+    let row_bytes = usize::from(rw) * 4;
+    // Размеры и границы прямоугольника уже проверены RFB-reader.
+    for row in 0..rh {
+        let offset = (usize::from(y) + usize::from(row)) * stride + usize::from(x) * 4;
+        let dest = &mut bgra[offset..offset + row_bytes];
+        reader.read_exact(dest)?;
+        make_opaque(dest);
+    }
+    Ok(())
+}
+
+/// Нормализует только X-байт BGRX: цвета остаются без изменений.
+fn make_opaque(bgra: &mut [u8]) {
+    for pixel in bgra.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
 }
 
 /// Инициализирует RFB и запрашивает 32-bit BGRX little-endian Raw encoding.
@@ -335,7 +384,7 @@ fn read_frames_with_size(
     mut stream: UnixStream,
     writer: &Mutex<UnixStream>,
     events: &Mutex<Option<Event>>,
-    received_frames: &AtomicU64,
+    video: &VideoCounters,
     extended_keyboard: &std::sync::atomic::AtomicBool,
     mut width: u16,
     mut height: u16,
@@ -353,6 +402,7 @@ fn read_frames_with_size(
                     return Err(protocol_error("слишком много RFB rectangles"));
                 }
                 let mut changed = false;
+                let mut raw_bytes = 0u64;
                 for _ in 0..rectangles {
                     let x = read_u16(&mut stream)?;
                     let y = read_u16(&mut stream)?;
@@ -411,18 +461,8 @@ fn read_frames_with_size(
                     {
                         return Err(protocol_error("rectangle выходит за размеры framebuffer"));
                     }
-                    let mut line = vec![0; usize::from(rw) * 4];
-                    for row in 0..rh {
-                        stream.read_exact(&mut line)?;
-                        let offset =
-                            (usize::from(y + row) * usize::from(width) + usize::from(x)) * 4;
-                        for (pixel, dest) in line
-                            .chunks_exact(4)
-                            .zip(bgra[offset..offset + line.len()].chunks_exact_mut(4))
-                        {
-                            dest.copy_from_slice(&bgrx_to_bgra(pixel));
-                        }
-                    }
+                    read_raw_rectangle(&mut stream, &mut bgra, width, [x, y, rw, rh])?;
+                    raw_bytes += u64::from(rw) * u64::from(rh) * 4;
                     changed = true;
                 }
                 if changed {
@@ -433,8 +473,12 @@ fn read_frames_with_size(
                     let copy_duration = copy_started.elapsed();
                     // Публикация не блокирует рендер-поток; счётчик показывает
                     // все полученные обновления, в том числе заменённые новыми.
-                    received_frames.fetch_add(1, Ordering::Relaxed);
-                    publish(
+                    video.received.fetch_add(1, Ordering::Relaxed);
+                    video.raw_bytes.fetch_add(raw_bytes, Ordering::Relaxed);
+                    video
+                        .copied_bytes
+                        .fetch_add(frame.len() as u64, Ordering::Relaxed);
+                    if publish(
                         events,
                         Event::Frame(Frame {
                             width,
@@ -443,7 +487,9 @@ fn read_frames_with_size(
                             published_at: Instant::now(),
                             copy_duration,
                         }),
-                    );
+                    ) {
+                        video.replaced.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
                 let mut output = writer
                     .lock()
@@ -697,16 +743,56 @@ mod tests {
         // RGB shifts = 16/8/0, little-endian wire bytes = B, G, R, X.
         assert_eq!(&BGRX_PIXEL_FORMAT[8..14], &[0, 255, 0, 255, 0, 255]);
         assert_eq!(&BGRX_PIXEL_FORMAT[14..17], &[16, 8, 0]);
-        let rgb = 0x0012_3456u32.to_le_bytes();
-        assert_eq!(bgrx_to_bgra(&rgb), [0x56, 0x34, 0x12, 255]);
+        let mut rgb = 0x0012_3456u32.to_le_bytes();
+        make_opaque(&mut rgb);
+        assert_eq!(rgb, [0x56, 0x34, 0x12, 255]);
     }
 
     #[test]
     fn converts_primary_colors_and_white() {
-        assert_eq!(bgrx_to_bgra(&[0, 0, 255, 0]), [0, 0, 255, 255]);
-        assert_eq!(bgrx_to_bgra(&[0, 255, 0, 0]), [0, 255, 0, 255]);
-        assert_eq!(bgrx_to_bgra(&[255, 0, 0, 0]), [255, 0, 0, 255]);
-        assert_eq!(bgrx_to_bgra(&[255, 255, 255, 0]), [255, 255, 255, 255]);
+        let mut pixels = [0, 0, 255, 0, 0, 255, 0, 1, 255, 0, 0, 2, 255, 255, 255, 3];
+        make_opaque(&mut pixels);
+        assert_eq!(
+            pixels,
+            [0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255]
+        );
+    }
+
+    #[test]
+    fn raw_rectangle_preserves_pixels_outside_dirty_region() {
+        let mut bgra = [17; 4 * 3 * 4];
+        let wire = [1, 2, 3, 0, 4, 5, 6, 9, 7, 8, 9, 0, 10, 11, 12, 1];
+        read_raw_rectangle(&mut &wire[..], &mut bgra, 4, [1, 1, 2, 2]).unwrap();
+        assert_eq!(&bgra[..20], &[17; 20]);
+        assert_eq!(&bgra[20..28], &[1, 2, 3, 255, 4, 5, 6, 255]);
+        assert_eq!(&bgra[28..36], &[17; 8]);
+        assert_eq!(&bgra[36..44], &[7, 8, 9, 255, 10, 11, 12, 255]);
+        assert_eq!(&bgra[44..], &[17; 4]);
+    }
+
+    #[test]
+    fn raw_rectangle_rejects_truncated_pixels() {
+        let mut bgra = [0; 8];
+        let error = read_raw_rectangle(&mut &[1, 2, 3][..], &mut bgra, 2, [0, 0, 2, 1])
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn publish_reports_replaced_frames_only() {
+        let slot = Mutex::new(None);
+        let frame = || {
+            Event::Frame(Frame {
+                width: 1,
+                height: 1,
+                bgra: vec![0; 4],
+                published_at: Instant::now(),
+                copy_duration: Duration::ZERO,
+            })
+        };
+        assert!(!publish(&slot, frame()));
+        assert!(publish(&slot, frame()));
+        assert!(!publish(&slot, Event::Disconnected("closed".into())));
     }
 
     #[test]

@@ -6,6 +6,7 @@
 pub(crate) mod display;
 mod keyboard;
 mod language;
+mod metrics;
 mod side_mouse;
 mod wayland_input;
 
@@ -203,10 +204,10 @@ pub struct NativeViewer {
     image_scale: f32,
     status: String,
     metrics_started: Instant,
-    received_at_start: u64,
+    video_at_start: crate::rfb::VideoSnapshot,
     viewer_frames: u32,
-    last_delivery_ms: f64,
-    last_copy_ms: f64,
+    delivery_samples: metrics::Samples,
+    copy_samples: metrics::Samples,
     disconnected: bool,
 }
 
@@ -249,8 +250,8 @@ impl NativeViewer {
                                             viewer.images_to_drop.push(previous);
                                         }
                                         viewer.viewer_frames += 1;
-                                        viewer.last_delivery_ms = delivery_ms;
-                                        viewer.last_copy_ms = copy_ms;
+                                        viewer.delivery_samples.record(delivery_ms);
+                                        viewer.copy_samples.record(copy_ms);
                                     }
                                 }
                                 Event::Disconnected(error) => {
@@ -280,20 +281,32 @@ impl NativeViewer {
                         let now = Instant::now();
                         let elapsed = now.duration_since(viewer.metrics_started).as_secs_f64();
                         if elapsed >= 1.0 && !viewer.disconnected {
-                            let received = viewer.transport.received_frames();
+                            let video = viewer.transport.video_snapshot();
+                            let previous = viewer.video_at_start;
                             let source_fps =
-                                received.saturating_sub(viewer.received_at_start) as f64 / elapsed;
+                                video.received.saturating_sub(previous.received) as f64 / elapsed;
+                            let replaced = video.replaced.saturating_sub(previous.replaced);
+                            let raw_rate = video.raw_bytes.saturating_sub(previous.raw_bytes) as f64
+                                / elapsed / 1048576.0;
+                            let copy_rate = video.copied_bytes.saturating_sub(previous.copied_bytes) as f64
+                                / elapsed / 1048576.0;
+                            let delivery = viewer.delivery_samples.finish()
+                                .map(|[p50, p95, p99]| format!("{p50:.1}/{p95:.1}/{p99:.1}"))
+                                .unwrap_or_else(|| "—".into());
+                            let copy = viewer.copy_samples.finish()
+                                .map(|[_, p95, _]| format!("{p95:.1}"))
+                                .unwrap_or_else(|| "—".into());
                             let viewer_fps = f64::from(viewer.viewer_frames) / elapsed;
                             let resolution_status = viewer.display.status((viewer.width, viewer.height));
                             let process_memory = process_rss_mib()
                                 .map(|mib| format!(" · RAM {mib} МиБ"))
                                 .unwrap_or_default();
                             viewer.status = format!(
-                                "{} × {} · RFB {:.0}/с · Viewer {:.0}/с · очередь {:.1} мс · копия {:.1} мс{}{}",
+                                "{}×{} · RFB {:.0}/с · Viewer {:.0}/с · Q50/95/99 {}мс · C95 {}мс · Rx/clone {:.1}/{:.1} МиБ/с · drop {}{}{}",
                                 viewer.width, viewer.height, source_fps, viewer_fps,
-                                viewer.last_delivery_ms, viewer.last_copy_ms, process_memory, resolution_status
+                                delivery, copy, raw_rate, copy_rate, replaced, process_memory, resolution_status
                             );
-                            viewer.received_at_start = received;
+                            viewer.video_at_start = video;
                             viewer.viewer_frames = 0;
                             viewer.metrics_started = now;
                             cx.notify();
@@ -338,10 +351,10 @@ impl NativeViewer {
             image_scale: 1.0,
             status: "Подключение к видеоканалу…".into(),
             metrics_started: Instant::now(),
-            received_at_start: 0,
+            video_at_start: crate::rfb::VideoSnapshot::default(),
             viewer_frames: 0,
-            last_delivery_ms: 0.0,
-            last_copy_ms: 0.0,
+            delivery_samples: metrics::Samples::new(),
+            copy_samples: metrics::Samples::new(),
             disconnected: false,
         }
     }

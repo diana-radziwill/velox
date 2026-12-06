@@ -164,7 +164,7 @@ LocalService возвращал отказ в доступе к vioser; тран
 LocalSystem, подключение подтверждено на Windows 11. Автозапуск после reboot
 ещё проверить. Экспериментальный Session Agent запускается при входе пользователя,
 отправляет локальный heartbeat через Named Pipe; хост показывает состояние и ID
-консольной сессии. Текстовый Clipboard и базовый Dynamic Display подтверждены на Windows 11; Layout ещё не реализован.
+консольной сессии. Текстовый Clipboard, точный Dynamic Display и экспериментальный автоматический Language Sync US/RU подтверждены на Windows 11 / Omarchy.
 
 Для проверки:
 
@@ -309,7 +309,7 @@ Tools в Windows включите `enable clipboard` в Settings / Integration.
 
 ### Экспериментальный Dynamic Display
 
-После обновления Guest Tools (+display1) в Viewer доступны fit, dynamic, pixel, fixed и fullscreen. Dynamic сначала запрашивает точный режим у основного VirtIO GPU через D3DKMT/CCD, затем выбирает ближайший перечисленный режим при отказе. Fixed требует точный размер. Произвольный 1200×700 подтверждён внешней утилитой viogpures; нативный путь без повышения прав требует проверки на реальном госте. DPI не изменяется.
+После обновления Guest Tools (+display1) в Viewer доступны fit, dynamic, pixel, fixed и fullscreen. Dynamic сначала запрашивает точный режим у основного VirtIO GPU через D3DKMT/CCD, затем выбирает ближайший перечисленный режим при отказе. Fixed требует точный размер. Произвольный 1200×700 подтверждён внешней утилитой viogpures; нативный путь без повышения прав подтверждён пользователем на 1094×654 и 1474×650. DPI не изменяется.
 
 Экспериментальный выбор видео выключенной ВМ: `cargo run -p velox-cli -- vm-video-set windows-1 virtio` (VirtIO GPU 2D с совместимым драйвером viogpudo) или `std` для возврата к VGA. По умолчанию std; требуется практическая проверка.
 
@@ -318,7 +318,10 @@ Tools в Windows включите `enable clipboard` в Settings / Integration.
 В Settings / Graphics отображается модель GPU и можно выбрать Standard VGA
 или VirtIO GPU для выключенной ВМ. До переключения на VirtIO установите
 подписанный viogpudo. VirtIO 2D не ускоряет гостевой DirectX. GPUI отображает
-BGRA-кадры через свой графический backend хоста.
+BGRA-кадры через свой графический backend хоста. Raw-прямоугольники читаются
+непосредственно в CPU framebuffer; диагностические интервалы показывают
+p50/p95/p99 очереди, p95 клонирования, Rx/clone и замены кадров. Это не GPU-present.
+См. [аудит графики](docs/development/graphics-pipeline.md).
 Viewer запоминает режим и Fixed preset отдельно для каждой ВМ в
 `$XDG_CONFIG_HOME/velox/viewer` (обычно `~/.config/velox/viewer`).
 Fixed открывает список пресетов, Dynamic использует debounce 350 мс.
@@ -327,7 +330,7 @@ Fixed открывает список пресетов, Dynamic использу
 
 Guest Tools с `+layout1` передают HKL активного окна и загруженных раскладок
 Windows. Проверка: `cargo run -p velox-cli -- vm-guest-status windows-1`.
-Двустороннее переключение и сопоставление XKB/KLID пока не реализованы.
+Автоматический двусторонний US/RU sync, включая переключение через индикатор Windows и быстрый выход из Viewer, подтверждён пользователем. Другие раскладки и варианты не проверены.
 
 Экспериментальный Language Sync включается запуском Desktop с
 `VELOX_LAYOUT_KEYBOARD=<имя из hyprctl -j devices>`. Поддерживаются стандартные
