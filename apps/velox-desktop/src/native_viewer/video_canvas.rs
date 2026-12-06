@@ -74,38 +74,34 @@ pub(super) fn element(
     tiles: Vec<PaintTile>,
     stats: Rc<RefCell<PaintStats>>,
 ) -> Div {
-    div()
-        .flex_shrink_0()
-        .w(px(width))
-        .h(px(height))
-        .child(
-            canvas(
-                move |_, _, _| tiles,
-                move |bounds, tiles, window, _| {
-                    let started = Instant::now();
-                    let origin = [f32::from(bounds.origin.x), f32::from(bounds.origin.y)];
-                    let mut errors = 0;
-                    for tile in tiles {
-                        if window
-                            .paint_image(
-                                tile_bounds(origin, scale, tile.rect),
-                                Corners::default(),
-                                tile.image,
-                                0,
-                                false,
-                            )
-                            .is_err()
-                        {
-                            errors += 1;
-                        }
+    div().flex_shrink_0().w(px(width)).h(px(height)).child(
+        canvas(
+            move |_, _, _| tiles,
+            move |bounds, tiles, window, _| {
+                let started = Instant::now();
+                let origin = [f32::from(bounds.origin.x), f32::from(bounds.origin.y)];
+                let mut errors = 0;
+                for tile in tiles {
+                    if window
+                        .paint_image(
+                            tile_bounds(origin, scale, tile.rect),
+                            Corners::default(),
+                            tile.image,
+                            0,
+                            false,
+                        )
+                        .is_err()
+                    {
+                        errors += 1;
                     }
-                    stats
-                        .borrow_mut()
-                        .record(started.elapsed().as_secs_f64() * 1000.0, errors);
-                },
-            )
-            .size_full(),
+                }
+                stats
+                    .borrow_mut()
+                    .record(started.elapsed().as_secs_f64() * 1000.0, errors);
+            },
         )
+        .size_full(),
+    )
 }
 
 #[cfg(test)]
