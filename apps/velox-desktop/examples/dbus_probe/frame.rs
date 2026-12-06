@@ -14,10 +14,21 @@ pub(super) struct Framebuffer {
 }
 
 /// Проверяет stride, формат, площадь и фактически доступные строки до копирования.
-fn layout(w: u32, h: u32, stride: u32, format: u32, len: usize) -> Result<(usize, usize), &'static str> {
+fn layout(
+    w: u32,
+    h: u32,
+    stride: u32,
+    format: u32,
+    len: usize,
+) -> Result<(usize, usize), &'static str> {
     let (w, h, stride) = (w as usize, h as usize, stride as usize);
-    if !matches!(format, XRGB | ARGB) || w == 0 || h == 0 || w > 4096 || h > 4096
-        || w * h > MAX_PIXELS {
+    if !matches!(format, XRGB | ARGB)
+        || w == 0
+        || h == 0
+        || w > 4096
+        || h > 4096
+        || w * h > MAX_PIXELS
+    {
         return Err("неподдерживаемая геометрия или Pixman format");
     }
     let row = w * 4;
@@ -29,19 +40,41 @@ fn layout(w: u32, h: u32, stride: u32, format: u32, len: usize) -> Result<(usize
 
 impl Framebuffer {
     /// Создаёт плотный BGRA8 буфер без padding; экран непрозрачен.
-    pub(super) fn new(w: u32, h: u32, stride: u32, format: u32, data: &[u8]) -> Result<Self, &'static str> {
+    pub(super) fn new(
+        w: u32,
+        h: u32,
+        stride: u32,
+        format: u32,
+        data: &[u8],
+    ) -> Result<Self, &'static str> {
         layout(w, h, stride, format, data.len())?;
-        let mut frame = Self { width: w, height: h, pixels: vec![0; w as usize * h as usize * 4] };
+        let mut frame = Self {
+            width: w,
+            height: h,
+            pixels: vec![0; w as usize * h as usize * 4],
+        };
         frame.update([0, 0, w as i32, h as i32], stride, format, data)?;
         Ok(frame)
     }
 
     /// Не изменяет ни одного пикселя при ошибке границ или длины.
-    pub(super) fn update(&mut self, rect: [i32; 4], stride: u32, format: u32, data: &[u8]) -> Result<(), &'static str> {
+    pub(super) fn update(
+        &mut self,
+        rect: [i32; 4],
+        stride: u32,
+        format: u32,
+        data: &[u8],
+    ) -> Result<(), &'static str> {
         let [x, y, w, h] = rect;
-        if x < 0 || y < 0 || w <= 0 || h <= 0
-            || x.checked_add(w).is_none_or(|right| right as u32 > self.width)
-            || y.checked_add(h).is_none_or(|bottom| bottom as u32 > self.height) {
+        if x < 0
+            || y < 0
+            || w <= 0
+            || h <= 0
+            || x.checked_add(w)
+                .is_none_or(|right| right as u32 > self.width)
+            || y.checked_add(h)
+                .is_none_or(|bottom| bottom as u32 > self.height)
+        {
             return Err("прямоугольник за пределами framebuffer");
         }
         let (row, stride) = layout(w as u32, h as u32, stride, format, data.len())?;
@@ -80,7 +113,8 @@ mod tests {
 
     #[test]
     fn padded_scanout_and_partial_update_preserve_other_pixels() {
-        let mut frame = Framebuffer::new(1, 2, 8, XRGB, &[1, 2, 3, 0, 9, 9, 9, 9, 4, 5, 6, 0]).unwrap();
+        let mut frame =
+            Framebuffer::new(1, 2, 8, XRGB, &[1, 2, 3, 0, 9, 9, 9, 9, 4, 5, 6, 0]).unwrap();
         assert_eq!(frame.pixels, [1, 2, 3, 255, 4, 5, 6, 255]);
         frame.update([0, 1, 1, 1], 4, ARGB, &[7, 8, 9, 0]).unwrap();
         assert_eq!(frame.pixels, [1, 2, 3, 255, 7, 8, 9, 255]);

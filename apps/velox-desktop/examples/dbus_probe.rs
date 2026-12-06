@@ -47,9 +47,11 @@ impl Listener {
     #[allow(clippy::too_many_arguments)]
     fn update(&mut self, x: i32, y: i32, w: i32, h: i32, stride: u32, format: u32, data: Vec<u8>) {
         let mut state = self.0.lock().unwrap();
-        let result = state.frame.as_mut().ok_or("Update до Scanout").and_then(|frame| {
-            frame.update([x, y, w, h], stride, format, &data)
-        });
+        let result = state
+            .frame
+            .as_mut()
+            .ok_or("Update до Scanout")
+            .and_then(|frame| frame.update([x, y, w, h], stride, format, &data));
         match result {
             Ok(()) => {
                 state.updates += 1;
@@ -80,12 +82,18 @@ impl Listener {
 }
 
 /// Сначала QEMU получает FD, затем клиент проходит peer-to-peer handshake.
-fn connect(bus: &Connection, state: Arc<Mutex<State>>) -> Result<Connection, Box<dyn std::error::Error>> {
+fn connect(
+    bus: &Connection,
+    state: Arc<Mutex<State>>,
+) -> Result<Connection, Box<dyn std::error::Error>> {
     let console = Proxy::new(bus, "org.qemu", CONSOLE, "org.qemu.Display1.Console")?;
     let (remote, local) = UnixStream::pair()?;
     console.call::<_, _, ()>("RegisterListener", &(Fd::from(&remote),))?;
     drop(remote);
-    Ok(Builder::unix_stream(local).p2p().serve_at(LISTENER, Listener(state))?.build()?)
+    Ok(Builder::unix_stream(local)
+        .p2p()
+        .serve_at(LISTENER, Listener(state))?
+        .build()?)
 }
 
 /// Проверяет, что пришёл настоящий кадр, а не только D-Bus introspection.
@@ -125,8 +133,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("D-Bus display validation failed".into());
     }
     println!("D-Bus Display: {}x{} BGRA8", frame.width, frame.height);
-    println!("Scanout={} Update={} Rx={} bytes errors={} checksum={:016x}",
-        state.scanouts, state.updates, state.bytes, state.errors, frame.checksum());
+    println!(
+        "Scanout={} Update={} Rx={} bytes errors={} checksum={:016x}",
+        state.scanouts,
+        state.updates,
+        state.bytes,
+        state.errors,
+        frame.checksum()
+    );
     if let Some(path) = std::env::args_os().nth(1) {
         frame.write_ppm(std::path::Path::new(&path))?;
     }

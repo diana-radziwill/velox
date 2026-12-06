@@ -9,7 +9,7 @@ if [[ "${1:-}" != "--private" ]]; then
     cd "$root"
     CARGO_TARGET_DIR="$root/apps/velox-desktop/target" cargo build --locked \
         --manifest-path apps/velox-desktop/Cargo.toml --example dbus_probe
-    exec dbus-run-session -- bash "$0" --private "${1:-}"
+    exec dbus-run-session -- bash "$root/scripts/dbus-display-smoke.sh" --private "${1:-}"
 fi
 
 if ! qemu-system-x86_64 -display help | grep -qw dbus; then
