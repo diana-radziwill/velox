@@ -31,7 +31,9 @@ fn power(state: &str) -> (&'static str, &'static str, u32) {
 }
 
 fn pause(state: &str) -> (&'static str, &'static str, u32) {
-    if matches!(state, "paused" | "prelaunch") {
+    if state == "suspended" {
+        ("wake", "vm-resume", CYAN)
+    } else if matches!(state, "paused" | "prelaunch") {
         ("resume", "vm-resume", CYAN)
     } else {
         ("pause", "vm-pause", AMBER)
@@ -342,7 +344,10 @@ impl Desktop {
             .gap_3()
             .child(div().text_size(px(16.)).child(vm.name.clone()))
             .child(detail("id", vm.id.clone()))
-            .child(detail("state", vm_state::label(&vm.state)))
+            .child(detail(
+                "state",
+                format!("{} ({})", vm_state::label(&vm.state), vm.state),
+            ))
             .child(detail(
                 "cpu / ram",
                 format!("{} vCPU / {} MiB", vm.vcpus, vm.memory_mib),
@@ -616,6 +621,7 @@ mod tests {
         assert_eq!(power("running").1, "vm-shutdown");
         assert_eq!(pause("prelaunch").1, "vm-resume");
         assert_eq!(pause("paused").1, "vm-resume");
+        assert_eq!(pause("suspended"), ("wake", "vm-resume", CYAN));
         assert_eq!(pause("running").1, "vm-pause");
         assert!(!vm_state::allows(power("unavailable").1, "unavailable"));
     }

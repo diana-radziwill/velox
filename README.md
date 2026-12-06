@@ -342,3 +342,11 @@ US/RU, подтверждённый Wayland capture и Guest Tools +layout2. Б�
 Viewer получает последние RFB-кадры через однопозиционный async mailbox без
 16-мс опроса видео. Таймер ввода и Dynamic Display сохранён. Полное CPU clone
 и GPU atlas upload остаются; требуется проверка задержек на реальном Viewer.
+
+### Гостевой сон Windows
+
+Для QMP `suspended` Desktop показывает `Спит` и кнопку `wake`. Новый демон
+обрабатывает `vm-resume` через `system_wakeup`, а обычную паузу через `cont`.
+Проверить реальное пробуждение отдельно; старый демон нельзя перезапускать
+при работающей или спящей ВМ. При необходимости открыть резервный SPICE:
+`cargo run -p velox-cli -- vm-view windows-1`.

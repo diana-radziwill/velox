@@ -8,6 +8,7 @@ pub fn label(state: &str) -> &'static str {
     match state {
         "running" => "Работает",
         "paused" => "На паузе",
+        "suspended" => "Спит",
         "prelaunch" => "Готова к запуску",
         "stopped" => "Выключена",
         "shutdown" => "Выключается",
@@ -20,7 +21,7 @@ pub fn label(state: &str) -> &'static str {
 pub fn color(state: &str) -> u32 {
     match state {
         "running" => 0x67d9a1,
-        "paused" | "prelaunch" => 0xe9b86d,
+        "paused" | "prelaunch" | "suspended" => 0xe9b86d,
         "stopped" => 0x9aa9bd,
         "shutdown" => 0xe9b86d,
         _ => 0xe28b93,
@@ -35,13 +36,16 @@ pub fn allows(command: &str, state: &str) -> bool {
     match command {
         "vm-start" => state == "stopped",
         "vm-pause" => state == "running",
-        "vm-resume" => matches!(state, "paused" | "prelaunch"),
+        "vm-resume" => matches!(state, "paused" | "prelaunch" | "suspended"),
         "vm-shutdown" => state == "running",
-        "vm-force-stop" => matches!(state, "running" | "paused" | "prelaunch"),
+        "vm-force-stop" => matches!(state, "running" | "paused" | "prelaunch" | "suspended"),
         // Viewer только читает экран и передаёт ввод, не изменяя состояние
         // жизненного цикла. При временной потере QMP разрешаем попробовать
         // подключиться напрямую к RFB/SPICE; демон проверит живость QEMU.
-        "vm-viewer" => matches!(state, "running" | "paused" | "prelaunch" | "unavailable"),
+        "vm-viewer" => matches!(
+            state,
+            "running" | "paused" | "prelaunch" | "suspended" | "unavailable"
+        ),
         _ => false,
     }
 }
@@ -82,6 +86,17 @@ mod tests {
             for command in ["vm-start", "vm-pause", "vm-shutdown"] {
                 assert!(!allows(command, state), "{command} / {state}");
             }
+        }
+    }
+
+    #[test]
+    fn suspended_can_wake_view_or_explicitly_force_stop() {
+        assert_eq!(label("suspended"), "Спит");
+        for command in ["vm-resume", "vm-viewer", "vm-force-stop"] {
+            assert!(allows(command, "suspended"));
+        }
+        for command in ["vm-start", "vm-pause", "vm-shutdown"] {
+            assert!(!allows(command, "suspended"));
         }
     }
 

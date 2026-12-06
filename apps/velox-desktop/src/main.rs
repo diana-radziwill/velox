@@ -285,11 +285,16 @@ impl Desktop {
                 this.action_busy = false;
                 this.active_operation = None;
                 match result {
-                    Ok(_) => {
+                    Ok(reply) => {
                         if command == "vm-start" {
                             this.auto_viewer = Some(requested_id);
                         }
-                        this.message = format!("Команда {command} выполнена");
+                        this.message = if command == "vm-resume" {
+                            let state = reply["status"].as_str().unwrap_or("unknown");
+                            format!("Запрос resume принят; QMP: {state}")
+                        } else {
+                            format!("Команда {command} выполнена")
+                        };
                         this.refresh(cx);
                     }
                     Err(error) => this.message = format!("Ошибка: {error}"),

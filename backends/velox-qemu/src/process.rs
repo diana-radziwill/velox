@@ -259,6 +259,16 @@ impl QemuProcess {
         Ok(())
     }
 
+    /// Пробуждает гостя из ACPI S3. QEMU проверяет поддержку wakeup.
+    ///
+    /// # Errors
+    /// Возвращает ошибку, если машина не поддерживает пробуждение
+    /// или больше не находится в состоянии suspended.
+    pub fn wake_guest(&mut self) -> Result<(), ProcessError> {
+        self.qmp.execute("system_wakeup", None)?;
+        Ok(())
+    }
+
     /// Ожидает окончания процесса; после тайм-аута аварийно завершает его.
     ///
     /// # Ошибки

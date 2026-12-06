@@ -22,6 +22,27 @@ enum SessionKind {
     Windows,
 }
 
+/// Действие над подтверждённым состоянием QMP.
+#[derive(Debug, PartialEq, Eq)]
+enum PauseAction {
+    None,
+    Stop,
+    Continue,
+    Wake,
+}
+
+/// Различает остановку vCPU и гостевой ACPI S3; неизвестные состояния
+/// не меняются даже при запросе через CLI.
+fn pause_action(state: &str, pause: bool) -> Result<PauseAction, &'static str> {
+    match (state, pause) {
+        ("running", true) => Ok(PauseAction::Stop),
+        ("running", false) | ("paused" | "prelaunch", true) => Ok(PauseAction::None),
+        ("paused" | "prelaunch", false) => Ok(PauseAction::Continue),
+        ("suspended", false) => Ok(PauseAction::Wake),
+        _ => Err("команда недоступна для текущего состояния QMP"),
+    }
+}
+
 /// Активный дочерний процесс и его назначение.
 struct Session {
     kind: SessionKind,
@@ -275,23 +296,16 @@ impl Supervisor {
             .process
             .query_status()
             .map_err(|error| error.to_string())?;
-        let running = status["running"]
-            .as_bool()
-            .ok_or("QMP не вернул поле running")?;
-        if running == !pause {
-            return Ok(status["status"].as_str().unwrap_or("unknown").to_owned());
+        let state = status["status"]
+            .as_str()
+            .ok_or("QMP не вернул поле status")?;
+        match pause_action(state, pause)? {
+            PauseAction::None => return Ok(state.to_owned()),
+            PauseAction::Stop => session.process.pause_guest(),
+            PauseAction::Continue => session.process.resume_guest(),
+            PauseAction::Wake => session.process.wake_guest(),
         }
-        if pause {
-            session
-                .process
-                .pause_guest()
-                .map_err(|error| error.to_string())?;
-        } else {
-            session
-                .process
-                .resume_guest()
-                .map_err(|error| error.to_string())?;
-        }
+        .map_err(|error| error.to_string())?;
         let status = session
             .process
             .query_status()
@@ -429,6 +443,21 @@ impl Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pause_and_guest_sleep_use_distinct_qmp_operations() {
+        assert_eq!(pause_action("running", true), Ok(PauseAction::Stop));
+        assert_eq!(pause_action("running", false), Ok(PauseAction::None));
+        assert_eq!(pause_action("paused", true), Ok(PauseAction::None));
+        assert_eq!(pause_action("paused", false), Ok(PauseAction::Continue));
+        assert_eq!(pause_action("prelaunch", false), Ok(PauseAction::Continue));
+        assert_eq!(pause_action("suspended", false), Ok(PauseAction::Wake));
+        assert!(pause_action("suspended", true).is_err());
+        for state in ["unknown", "io-error", "internal-error", "shutdown"] {
+            assert!(pause_action(state, true).is_err());
+            assert!(pause_action(state, false).is_err());
+        }
+    }
 
     #[test]
     fn unknown_session_reports_stopped() {
