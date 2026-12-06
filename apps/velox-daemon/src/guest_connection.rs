@@ -424,11 +424,14 @@ fn run_session(
             }
             id = id.checked_add(1).unwrap_or(2);
         }
-        wait(stop, if supports_layout && matches!(session, Some(SessionStatus::Connected(_))) {
-            LAYOUT_INTERVAL
-        } else {
-            INTERVAL
-        });
+        wait(
+            stop,
+            if supports_layout && matches!(session, Some(SessionStatus::Connected(_))) {
+                LAYOUT_INTERVAL
+            } else {
+                INTERVAL
+            },
+        );
     }
     Ok(())
 }

@@ -114,7 +114,12 @@ pub(super) fn apply_if_unchanged(
 }
 
 /// Проверяет ожидаемую раскладку непосредственно перед командой Hyprland.
-fn apply_inner(name: &str, expected: Option<Layout>, target: Layout, active: impl Fn() -> bool) -> Result<(), String> {
+fn apply_inner(
+    name: &str,
+    expected: Option<Layout>,
+    target: Layout,
+    active: impl Fn() -> bool,
+) -> Result<(), String> {
     let keyboard = read(name)?;
     let index = keyboard.target_index(target)?;
     if keyboard.index == index || !active() || !may_write(keyboard.active()?, expected) {

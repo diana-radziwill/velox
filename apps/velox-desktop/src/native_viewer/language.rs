@@ -117,11 +117,14 @@ impl Shared {
 
     /// Только короткое окно после реального освобождения захвата.
     fn handing_off(&self, generation: u64) -> bool {
-        generation != 0 && generation % 2 == 0
+        generation != 0
+            && generation % 2 == 0
             && !self.stopped.load(Ordering::Acquire)
             && self.generation.load(Ordering::Acquire) == generation
             && self.owns_capture()
-            && self.origin.elapsed().saturating_sub(Duration::from_millis(self.released_ms.load(Ordering::Acquire))) < HANDOFF
+            && self.origin.elapsed().saturating_sub(Duration::from_millis(
+                self.released_ms.load(Ordering::Acquire),
+            )) < HANDOFF
     }
 
     fn report(&self, value: &str) {
@@ -171,7 +174,10 @@ impl Handle {
                 let epoch = CAPTURE_EPOCH.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
                 self.shared.epoch.store(epoch, Ordering::Release);
             } else {
-                self.shared.released_ms.store(self.shared.origin.elapsed().as_millis() as u64, Ordering::Release);
+                self.shared.released_ms.store(
+                    self.shared.origin.elapsed().as_millis() as u64,
+                    Ordering::Release,
+                );
             }
             self.shared.generation.fetch_add(1, Ordering::Release);
         }
@@ -264,7 +270,8 @@ impl Phase {
 
 /// Разрешаем финальную передачу только из подтверждённого Tracking.
 fn release_tracking(phase: Phase, old: u64, new: u64) -> Option<(u64, Layout)> {
-    if old % 2 == 1 && new == old.wrapping_add(1)
+    if old % 2 == 1
+        && new == old.wrapping_add(1)
         && let Phase::Tracking { session, last } = phase
     {
         return Some((session, last));
@@ -367,7 +374,9 @@ fn final_observation(
     if guest.active == last {
         return Ok(false);
     }
-    hyprland::apply_if_unchanged(keyboard, last, guest.active, || shared.handing_off(generation))?;
+    hyprland::apply_if_unchanged(keyboard, last, guest.active, || {
+        shared.handing_off(generation)
+    })?;
     Ok(true)
 }
 
@@ -455,10 +464,23 @@ mod tests {
 
     #[test]
     fn release_only_hands_off_confirmed_tracking() {
-        let tracking = Phase::Tracking { session: 7, last: Layout::Ru };
+        let tracking = Phase::Tracking {
+            session: 7,
+            last: Layout::Ru,
+        };
         assert_eq!(release_tracking(tracking, 1, 2), Some((7, Layout::Ru)));
         assert_eq!(release_tracking(tracking, 1, 4), None);
-        assert_eq!(release_tracking(Phase::Waiting { session: 7, target: Layout::Ru }, 1, 2), None);
+        assert_eq!(
+            release_tracking(
+                Phase::Waiting {
+                    session: 7,
+                    target: Layout::Ru
+                },
+                1,
+                2
+            ),
+            None
+        );
         assert_eq!(release_tracking(Phase::Entry, 1, 2), None);
         assert_eq!(release_tracking(tracking, 2, 3), None);
     }
