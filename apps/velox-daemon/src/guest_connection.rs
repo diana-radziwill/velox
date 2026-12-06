@@ -19,6 +19,7 @@ use velox_protocol::{
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 const INTERVAL: Duration = Duration::from_secs(2);
+const LAYOUT_INTERVAL: Duration = Duration::from_millis(350);
 type LayoutPending = Option<(u32, Instant, u64)>;
 
 #[derive(Clone, Default)]
@@ -276,7 +277,7 @@ fn exchange(
     Ok(reply.message)
 }
 
-/// Host инициирует handshake, затем проверяет живость гостя каждые две секунды.
+/// Host инициирует handshake; при поддержке layout использует быстрый цикл.
 fn run_session(
     stream: &mut UnixStream,
     stop: &AtomicBool,
@@ -423,7 +424,11 @@ fn run_session(
             }
             id = id.checked_add(1).unwrap_or(2);
         }
-        wait(stop, INTERVAL);
+        wait(stop, if supports_layout && matches!(session, Some(SessionStatus::Connected(_))) {
+            LAYOUT_INTERVAL
+        } else {
+            INTERVAL
+        });
     }
     Ok(())
 }

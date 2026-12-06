@@ -1,5 +1,5 @@
 //! Автоматическая синхронизация только при подтверждённом захвате.
-//! Вне захвата нет фоновых IPC и изменений раскладок хоста.
+//! После освобождения допускается одна короткая передача последнего HKL.
 mod hyprland;
 
 use crate::ipc;
@@ -13,7 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const POLL: Duration = Duration::from_millis(300);
+const POLL: Duration = Duration::from_millis(150);
+const HANDOFF: Duration = Duration::from_millis(2200);
+static CAPTURE_EPOCH: AtomicU64 = AtomicU64::new(0);
 const DEADLINE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +95,9 @@ impl Guest {
 /// Проверяется заново непосредственно перед каждым изменением раскладки.
 struct Shared {
     generation: AtomicU64,
+    epoch: AtomicU64,
+    origin: Instant,
+    released_ms: AtomicU64,
     stopped: AtomicBool,
     status: Mutex<String>,
 }
@@ -102,6 +107,21 @@ impl Shared {
         generation % 2 == 1
             && !self.stopped.load(Ordering::Acquire)
             && self.generation.load(Ordering::Acquire) == generation
+            && self.owns_capture()
+    }
+
+    /// Другой Viewer или новый захват отменяет старую передачу.
+    fn owns_capture(&self) -> bool {
+        self.epoch.load(Ordering::Acquire) == CAPTURE_EPOCH.load(Ordering::Acquire)
+    }
+
+    /// Только короткое окно после реального освобождения захвата.
+    fn handing_off(&self, generation: u64) -> bool {
+        generation != 0 && generation % 2 == 0
+            && !self.stopped.load(Ordering::Acquire)
+            && self.generation.load(Ordering::Acquire) == generation
+            && self.owns_capture()
+            && self.origin.elapsed().saturating_sub(Duration::from_millis(self.released_ms.load(Ordering::Acquire))) < HANDOFF
     }
 
     fn report(&self, value: &str) {
@@ -126,6 +146,9 @@ impl Handle {
             .filter(|name| hyprland::valid_name(name));
         let shared = Arc::new(Shared {
             generation: AtomicU64::new(0),
+            epoch: AtomicU64::new(0),
+            origin: Instant::now(),
+            released_ms: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
             status: Mutex::new(if keyboard.is_some() {
                 "lang: idle".into()
@@ -144,6 +167,12 @@ impl Handle {
     pub(super) fn set_captured(&self, captured: bool) {
         let current = self.shared.generation.load(Ordering::Relaxed);
         if (current % 2 == 1) != captured {
+            if captured {
+                let epoch = CAPTURE_EPOCH.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+                self.shared.epoch.store(epoch, Ordering::Release);
+            } else {
+                self.shared.released_ms.store(self.shared.origin.elapsed().as_millis() as u64, Ordering::Release);
+            }
             self.shared.generation.fetch_add(1, Ordering::Release);
         }
     }
@@ -233,23 +262,55 @@ impl Phase {
     }
 }
 
+/// Разрешаем финальную передачу только из подтверждённого Tracking.
+fn release_tracking(phase: Phase, old: u64, new: u64) -> Option<(u64, Layout)> {
+    if old % 2 == 1 && new == old.wrapping_add(1)
+        && let Phase::Tracking { session, last } = phase
+    {
+        return Some((session, last));
+    }
+    None
+}
+
 /// Один последовательный worker на Viewer; нет очереди запросов или эха.
 /// Быстрые переходы захвата сбрасывают фазу, а не повторяют старый запрос.
 fn run(id: &str, keyboard: &str, shared: &Shared) {
     let mut generation = 0;
     let mut phase = Phase::Entry;
     let mut entered = Instant::now();
+    let mut handoff = None;
     while !shared.stopped.load(Ordering::Acquire) {
         let current = shared.generation.load(Ordering::Acquire);
         if current != generation {
+            handoff = release_tracking(phase, generation, current);
             generation = current;
             phase = Phase::Entry;
             entered = Instant::now();
             shared.report(if current % 2 == 1 {
                 "lang: entry"
+            } else if handoff.is_some() {
+                "lang: handoff"
             } else {
                 "lang: idle"
             });
+        }
+        if let Some((session, last)) = handoff {
+            if !shared.handing_off(generation) {
+                handoff = None;
+                shared.report("lang: idle");
+            } else {
+                match final_observation(id, keyboard, shared, generation, session, last) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        handoff = None;
+                        shared.report("lang: idle");
+                    }
+                    Err(error) => {
+                        handoff = None;
+                        shared.report(&format!("lang: {error}"));
+                    }
+                }
+            }
         }
         if shared.active(generation) && phase != Phase::Failed {
             if matches!(phase, Phase::Entry | Phase::Waiting { .. }) && entered.elapsed() > DEADLINE
@@ -258,7 +319,7 @@ fn run(id: &str, keyboard: &str, shared: &Shared) {
                 shared.report("lang: timeout");
             } else {
                 match step(id, keyboard, shared, generation, phase) {
-                    Ok(next) => {
+                    Ok(next) if shared.active(generation) => {
                         phase = next;
                         let status = match phase {
                             Phase::Entry => "lang: entry",
@@ -271,10 +332,9 @@ fn run(id: &str, keyboard: &str, shared: &Shared) {
                             } => "lang: RU",
                             Phase::Failed => "lang: stopped",
                         };
-                        if shared.active(generation) {
-                            shared.report(status);
-                        }
+                        shared.report(status);
                     }
+                    Ok(_) => {}
                     Err(error) => {
                         if shared.active(generation) {
                             shared.report(&format!("lang: {error}"));
@@ -285,6 +345,30 @@ fn run(id: &str, keyboard: &str, shared: &Shared) {
         }
         thread::sleep(POLL);
     }
+}
+
+/// Ищет последнее изменение Windows после выхода, не меняет Windows и
+/// не перезаписывает новое состояние хоста. true означает завершение передачи.
+fn final_observation(
+    id: &str,
+    keyboard: &str,
+    shared: &Shared,
+    generation: u64,
+    session: u64,
+    last: Layout,
+) -> Result<bool, String> {
+    let value = ipc::language_snapshot(id)?;
+    if value["status"] != "connected" || value["session_id"].as_u64() != Some(session) {
+        return Ok(true);
+    }
+    let Ok(guest) = Guest::parse(&value) else {
+        return Ok(false);
+    };
+    if guest.active == last {
+        return Ok(false);
+    }
+    hyprland::apply_if_unchanged(keyboard, last, guest.active, || shared.handing_off(generation))?;
+    Ok(true)
 }
 
 /// Читает наблюдение, вычисляет одно действие и проверяет поколение перед IPC.
@@ -304,7 +388,7 @@ fn step(
     };
     let (next, action) = phase.observe(guest.session, guest.active, host);
     if !shared.active(generation) {
-        return Ok(Phase::Entry);
+        return Ok(phase);
     }
     match action {
         Action::Guest(target) => {
@@ -355,6 +439,9 @@ mod tests {
     fn stale_capture_generation_is_rejected() {
         let shared = Shared {
             generation: AtomicU64::new(1),
+            epoch: AtomicU64::new(CAPTURE_EPOCH.load(Ordering::Acquire)),
+            origin: Instant::now(),
+            released_ms: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
             status: Mutex::new(String::new()),
         };
@@ -364,6 +451,16 @@ mod tests {
         shared.generation.store(3, Ordering::Release);
         assert!(!shared.active(1));
         assert!(shared.active(3));
+    }
+
+    #[test]
+    fn release_only_hands_off_confirmed_tracking() {
+        let tracking = Phase::Tracking { session: 7, last: Layout::Ru };
+        assert_eq!(release_tracking(tracking, 1, 2), Some((7, Layout::Ru)));
+        assert_eq!(release_tracking(tracking, 1, 4), None);
+        assert_eq!(release_tracking(Phase::Waiting { session: 7, target: Layout::Ru }, 1, 2), None);
+        assert_eq!(release_tracking(Phase::Entry, 1, 2), None);
+        assert_eq!(release_tracking(tracking, 2, 3), None);
     }
 
     #[test]

@@ -100,9 +100,24 @@ pub(super) fn read(name: &str) -> Result<Keyboard, String> {
 
 /// Устанавливает и проверяет индекс; отменяет действие при смене захвата.
 pub(super) fn apply(name: &str, target: Layout, active: impl Fn() -> bool) -> Result<(), String> {
+    apply_inner(name, None, target, active)
+}
+
+/// Завершающая передача не отменяет самостоятельную смену языка хоста.
+pub(super) fn apply_if_unchanged(
+    name: &str,
+    expected: Layout,
+    target: Layout,
+    active: impl Fn() -> bool,
+) -> Result<(), String> {
+    apply_inner(name, Some(expected), target, active)
+}
+
+/// Проверяет ожидаемую раскладку непосредственно перед командой Hyprland.
+fn apply_inner(name: &str, expected: Option<Layout>, target: Layout, active: impl Fn() -> bool) -> Result<(), String> {
     let keyboard = read(name)?;
     let index = keyboard.target_index(target)?;
-    if keyboard.index == index || !active() {
+    if keyboard.index == index || !active() || !may_write(keyboard.active()?, expected) {
         return Ok(());
     }
     let output = command(&["switchxkblayout", name, &index.to_string()])?;
@@ -118,10 +133,22 @@ pub(super) fn apply(name: &str, target: Layout, active: impl Fn() -> bool) -> Re
     Ok(())
 }
 
+/// При handoff разрешает запись только поверх последнего известного состояния.
+fn may_write(current: Layout, expected: Option<Layout>) -> bool {
+    expected.is_none_or(|value| current == value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn handoff_does_not_override_new_host_selection() {
+        assert!(may_write(Layout::Ru, Some(Layout::Ru)));
+        assert!(!may_write(Layout::Us, Some(Layout::Ru)));
+        assert!(may_write(Layout::Us, None));
+    }
 
     #[test]
     fn keyboard_order_and_variant_are_respected() {
