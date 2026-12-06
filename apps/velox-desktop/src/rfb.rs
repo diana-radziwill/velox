@@ -275,8 +275,8 @@ fn protocol_error(message: &'static str) -> io::Error {
 /// Сохраняет только последнее событие; блокировка на очень короткое время.
 fn publish(slot: &Mutex<Option<Event>>, event: Event) -> bool {
     if let Ok(mut latest) = slot.lock() {
-        let replaced = matches!(&*latest, Some(Event::Frame(_)))
-            && matches!(&event, Event::Frame(_));
+        let replaced =
+            matches!(&*latest, Some(Event::Frame(_))) && matches!(&event, Event::Frame(_));
         *latest = Some(event);
         replaced
     } else {
@@ -754,7 +754,9 @@ mod tests {
         make_opaque(&mut pixels);
         assert_eq!(
             pixels,
-            [0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255]
+            [
+                0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255
+            ]
         );
     }
 
@@ -773,8 +775,8 @@ mod tests {
     #[test]
     fn raw_rectangle_rejects_truncated_pixels() {
         let mut bgra = [0; 8];
-        let error = read_raw_rectangle(&mut &[1, 2, 3][..], &mut bgra, 2, [0, 0, 2, 1])
-            .unwrap_err();
+        let error =
+            read_raw_rectangle(&mut &[1, 2, 3][..], &mut bgra, 2, [0, 0, 2, 1]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }
 
