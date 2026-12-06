@@ -79,10 +79,10 @@ impl Cache {
                     .ok_or("неверный BGRA размер плитки")?;
             let image = Arc::new(RenderImage::new([Frame::new(buffer)]));
             #[cfg(velox_mutable_atlas)]
-            let previous = self.entries.get(index).filter(|entry| {
-                self.mutable
-                    && geometry(&entry.source) == geometry(&source)
-            });
+            let previous = self
+                .entries
+                .get(index)
+                .filter(|entry| self.mutable && geometry(&entry.source) == geometry(&source));
             next.push(Entry {
                 source,
                 #[cfg(velox_mutable_atlas)]
@@ -97,7 +97,11 @@ impl Cache {
         for (index, old) in self.entries.drain(..).enumerate() {
             #[cfg(velox_mutable_atlas)]
             if self.mutable {
-                if old.rendered && !next.get(index).is_some_and(|entry| entry.stable == old.stable) {
+                if old.rendered
+                    && !next
+                        .get(index)
+                        .is_some_and(|entry| entry.stable == old.stable)
+                {
                     self.retired_video.push(old.stable);
                 }
                 continue;
@@ -236,7 +240,9 @@ mod tests {
         assert!(cache.entries[0].rendered);
         assert!(cache.retired_video.is_empty());
         let mut resized = Tiles::new(255, 256);
-        cache.apply(resized.snapshot(&vec![0; 255 * 256 * 4]).0).unwrap();
+        cache
+            .apply(resized.snapshot(&vec![0; 255 * 256 * 4]).0)
+            .unwrap();
         assert_ne!(cache.entries[0].stable, stable);
         assert_eq!(cache.retired_video, [stable]);
     }
