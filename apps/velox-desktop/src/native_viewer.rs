@@ -5,6 +5,7 @@
 
 pub(crate) mod display;
 mod keyboard;
+mod language;
 mod side_mouse;
 mod wayland_input;
 
@@ -171,6 +172,7 @@ pub struct NativeViewer {
     /// Если пришлось использовать GPUI, не меняем маршрут до выхода из изображения.
     fallback_locked: bool,
     capture_indicator: Entity<CaptureIndicator>,
+    language: language::Handle,
     image: Option<Arc<RenderImage>>,
     /// GPUI хранит изображения в GPU-атласе, даже после удаления Arc.
     /// Каждую заменённую текстуру нужно явно удалить через Window::drop_image.
@@ -304,9 +306,11 @@ impl NativeViewer {
             }
         })
         .detach();
+        let language = language::Handle::start(title.clone());
         Self {
             title,
             transport,
+            language,
             focus: cx.focus_handle(),
             raw_keyboard: None,
             raw_keyboard_initialized: false,
@@ -445,6 +449,7 @@ impl NativeViewer {
         } else {
             CaptureState::Limited
         };
+        self.language.set_captured(state == CaptureState::Captured);
         if self.capture_indicator.read(cx).state() != state {
             self.capture_indicator.update(cx, |indicator, cx| {
                 indicator.set_state(state);
@@ -488,6 +493,7 @@ impl NativeViewer {
 
     /// Отпускает физические клавиши и модификаторы при потере захвата.
     fn release_guest_input(&mut self) {
+        self.language.set_captured(false);
         if let Some(raw) = &mut self.raw_keyboard {
             raw.set_capture(false, false, &self.transport);
         }
@@ -1135,7 +1141,7 @@ impl Render for NativeViewer {
         let fixed_menu = self.fixed_menu;
         let (key_down, key_up, key_errors) = self.transport.keyboard_writes();
         let status = format!(
-            "XT:{} · {} · TX {key_down}/{key_up} err {key_errors} · колесо {}/{} · {}",
+            "XT:{} · {} · TX {key_down}/{key_up} err {key_errors} · колесо {}/{} · {} · {}",
             if self.transport.extended_keyboard_enabled() {
                 "да"
             } else {
@@ -1147,7 +1153,8 @@ impl Render for NativeViewer {
                 .unwrap_or_else(|| "GPUI fallback".into()),
             self.wheel_events,
             self.wheel_ticks,
-            self.status
+            self.status,
+            self.language.status()
         );
         div()
             .size_full()

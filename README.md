@@ -328,3 +328,8 @@ Fixed открывает список пресетов, Dynamic использу
 Guest Tools с `+layout1` передают HKL активного окна и загруженных раскладок
 Windows. Проверка: `cargo run -p velox-cli -- vm-guest-status windows-1`.
 Двустороннее переключение и сопоставление XKB/KLID пока не реализованы.
+
+Экспериментальный Language Sync включается запуском Desktop с
+`VELOX_LAYOUT_KEYBOARD=<имя из hyprctl -j devices>`. Поддерживаются стандартные
+US/RU, подтверждённый Wayland capture и Guest Tools +layout2. Без переменной
+функция выключена; пользовательская конфигурация Hyprland не изменяется.

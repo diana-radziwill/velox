@@ -592,3 +592,19 @@ mod video_tests {
         assert_eq!(VideoModel::parse(&json!("virgl")), None);
     }
 }
+
+
+/// Снимок раскладок из существующего daemon IPC, без ожидания VGP.
+pub fn language_snapshot(id: &str) -> Result<Value, String> {
+    let reply = request("vm-guest-status", Some(id))?;
+    Ok(reply["guest"].clone())
+}
+
+/// Ставит один целевой HKL; queued не означает применение.
+pub fn language_set(id: &str, hkl: &str) -> Result<(), String> {
+    let reply = request_value(&json!({"command": "vm-layout-set", "id": id, "hkl": hkl}))?;
+    if reply["status"] != "queued" {
+        return Err("layout request not queued".into());
+    }
+    Ok(())
+}
